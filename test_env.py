@@ -31,7 +31,6 @@ def main():
 
             # Render frame to the window
             env.render()
-
             # Restart if episode ends
             if terminated or truncated:
                 observation, info = env.reset()

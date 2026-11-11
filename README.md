@@ -1,4 +1,4 @@
-# Mario AI 🍄🎮
+# Mario nhebou nrodouh sentient AI 🍄🎮
 
 Reinforcement learning environment setup and preprocessing pipeline for **Super Mario Bros** on the NES using [Gymnasium](https://gymnasium.farama.org/) and [gym-super-mario-bros](https://github.com/Kautenja/gym-super-mario-bros).
 

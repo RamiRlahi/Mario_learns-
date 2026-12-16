@@ -1,15 +1,16 @@
 import gymnasium as gym
 import gym_super_mario_bros
 from nes_py.wrappers import JoypadSpace
-from gym_super_mario_bros.actions import SIMPLE_MOVEMENT, RIGHT_ONLY, COMPLEX_MOVEMENT
+from gym_super_mario_bros.actions import SIMPLE_MOVEMENT
 from gymnasium.wrappers import GrayscaleObservation, ResizeObservation, FrameStackObservation
-import numpy as np
 
 
 class SkipFrame(gym.Wrapper):
     """Repeat the same action across `skip` consecutive frames and accumulate reward."""
 
     def __init__(self, env: gym.Env, skip: int = 4):
+        if skip < 1:
+            raise ValueError("skip must be at least 1")
         super().__init__(env)
         self._skip = skip
 
@@ -48,6 +49,13 @@ def make_mario_env(
       5. ResizeObservation: rescales NES (240, 256) resolution to `shape` (e.g. 84x84)
       6. FrameStackObservation: stacks `stack_size` frames to capture motion/velocity -> shape (stack_size, H, W)
     """
+    if skip < 1:
+        raise ValueError("skip must be at least 1")
+    if stack_size < 1:
+        raise ValueError("stack_size must be at least 1")
+    if len(shape) != 2 or any(dimension < 1 for dimension in shape):
+        raise ValueError("shape must be a (height, width) pair of positive integers")
+
     env = gym.make(env_id, render_mode=render_mode)
     env = JoypadSpace(env, movement)
 

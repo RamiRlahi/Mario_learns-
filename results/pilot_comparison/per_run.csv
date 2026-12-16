@@ -1,0 +1,4 @@
+label,summary_path,episodes_evaluated,mean_return,std_return_within_run,mean_max_x_position,completion_rate
+random,runs\random_baseline\evaluation\summary.json,10,650.0,221.42518174568832,1047.1,0.0
+cnn_dqn,runs\cnn_s7_pilot5k\evaluation\summary.json,10,172.0,0.0,296.0,0.0
+cnn_transformer_dqn,runs\transformer_s7_pilot5k\evaluation\summary.json,10,172.0,0.0,296.0,0.0

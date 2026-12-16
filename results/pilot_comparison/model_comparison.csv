@@ -1,0 +1,4 @@
+model,independent_runs,mean_return,std_across_runs,mean_max_x_position,completion_rate
+cnn_dqn,1,172.0,0.0,296.0,0.0
+cnn_transformer_dqn,1,172.0,0.0,296.0,0.0
+random,1,650.0,0.0,1047.1,0.0

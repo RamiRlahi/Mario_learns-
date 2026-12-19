@@ -1,11 +1,17 @@
 # Core (PyTorch, from scratch). On Colab/CUDA install torch from https://pytorch.org first if needed.
 torch>=2.5
+# Game + environment stack, pinned so every run uses the same emulator and env API.
+# The D2 notebook used gym 0.26.2 / gym-super-mario-bros 7.4.0; envs.D2Reward restores its reward on this stack.
 gymnasium==1.4.0
 gym-super-mario-bros==9.1.0
-opencv-python>=4.10
-numpy
-pandas
-matplotlib>=3.10,<4.0
+nes-py==9.0.1
+numpy==2.5.5
+opencv-python==5.1.0.95
+pandas==3.1.2
+matplotlib==3.11.2
 # Baseline and demo from the proposal
-stable-baselines3>=2.4
-gradio>=5.0
+stable-baselines3==2.9.2
+gradio==6.34.0
+# Python 3.14 on Windows only: after installing this file run
+#   pip install --no-deps pyglet==1.5.31
+# (nes-py asks for pyglet<=1.5.21, which crashes on Python 3.14; see README).

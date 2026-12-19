@@ -1,0 +1,3 @@
+update,step,sps,policy_loss,value_loss,entropy,approx_kl,clip_frac,intrinsic,icm_inverse,icm_forward,val_max_x,val_flag
+1,1024,49,-0.01415,1.95424,1.94109,0.00467,0.02246,0.0,0.0,0.0,,
+2,2048,94,-0.00423,1.38138,1.93094,0.00133,0.0,0.0,0.0,0.0,,

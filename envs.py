@@ -1,6 +1,6 @@
 """Super Mario Bros environments and preprocessing (same pipeline as the D2 notebook).
 
-Pipeline: raw 240x256x3 -> repeat action 4 frames + max-pool last 2 (flicker) -> one life per
+Pipeline: raw 240x256x3 -> D2 reward (dx + clock, -15 on death, clipped) -> repeat action 4 frames + max-pool last 2 (flicker) -> one life per
 episode -> truncate when stuck -> crop HUD -> grayscale -> 84x84 -> stack the last k frames
 -> reward / 15.  The same `make_env` is used for training, evaluation, `watch.py` and the demo.
 """
@@ -33,6 +33,36 @@ def levels_for(spec: str) -> list[str]:
     if spec == "all":
         return [level for levels in SPLITS.values() for level in levels]
     return [level.strip() for level in spec.split(",") if level.strip()]
+
+
+class D2Reward(gym.Wrapper):
+    """The reward used in the D2 notebook (gym-super-mario-bros 7.4.0 + nes-py 8.2.1), per emulator frame:
+
+        r = dx (|dx| > 5 -> 0) + clock penalty (<= 0) - 25 if Mario is dying/dead, clipped to [-15, 15].
+
+    gym-super-mario-bros 9.x changed the built-in reward (only new max-x progress, plus score, coins,
+    power-ups, +50 at the flag, -25 on death, not clipped). This wrapper rebuilds the original reward from
+    `info`, so returns stay comparable with D2 and reward / 15 stays in [-1, 1]. The library's own reward
+    is kept in `info["env_reward"]`. Must wrap the raw env (before frame skipping).
+    """
+
+    def reset(self, **kwargs):
+        obs, info = self.env.reset(**kwargs)
+        self.x_last, self.time_last = info.get("x_pos", 0), info.get("time", 0)
+        return obs, info
+
+    def step(self, action):
+        obs, env_reward, terminated, truncated, info = self.env.step(action)
+        x, clock = info.get("x_pos", self.x_last), info.get("time", self.time_last)
+        dx, self.x_last = x - self.x_last, x
+        if dx < -5 or dx > 5:  # x jumps after death / pipes / area changes
+            dx = 0
+        dt, self.time_last = clock - self.time_last, clock
+        if dt > 0:
+            dt = 0
+        death = -25 if (info.get("is_dying") or info.get("is_dead")) else 0
+        info["env_reward"] = env_reward
+        return obs, float(np.clip(dx + dt + death, -15, 15)), terminated, truncated, info
 
 
 class MaxAndSkip(gym.Wrapper):
@@ -187,9 +217,15 @@ def make_env(
     crop_hud: bool = True,
     scale_reward: bool = True,
     render_mode: str | None = None,
+    reward: str = "d2",
 ) -> gym.Env:
+    """reward="d2" (default) uses the D2 / proposal reward; reward="env" keeps the library's reward."""
     env = gym.make(f"SuperMarioBros-{level}-v0", render_mode=render_mode)
     env = JoypadSpace(env, ACTIONS)
+    if reward == "d2":
+        env = D2Reward(env)
+    elif reward != "env":
+        raise ValueError(f"unknown reward {reward!r} (use 'd2' or 'env')")
     env = MaxAndSkip(env, skip)
     env = EpisodicLife(env)
     env = NoProgressTimeout(env, patience, max_steps)

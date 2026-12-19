@@ -1,8 +1,8 @@
 """Train MarioMind: PPO actor-critic (CNN or 16-frame Transformer), optionally with ICM curiosity.
 
 Examples
-  python train_ppo.py --arch cnn --steps 2000000 --run-name ppo_cnn
-  python train_ppo.py --arch transformer --icm --steps 2000000 --run-name mariomind
+  python train_ppo.py --arch cnn --steps 3000000 --run-name ppo_cnn
+  python train_ppo.py --arch transformer --icm --steps 3000000 --run-name mariomind
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ def parse_args():
     p.add_argument("--icm", action="store_true", help="add the curiosity bonus")
     p.add_argument("--levels", default="train", help='"train" (1-1,1-2,1-3) or a comma list such as "1-1"')
     p.add_argument("--val-levels", default="val")
-    p.add_argument("--steps", type=int, default=2_000_000, help="agent steps (all envs together)")
+    p.add_argument("--steps", type=int, default=3_000_000, help="agent steps (all envs together)")
     p.add_argument("--num-envs", type=int, default=8)
     p.add_argument("--rollout", type=int, default=128, help="steps per env per update")
     p.add_argument("--epochs", type=int, default=4)
@@ -43,7 +43,7 @@ def parse_args():
     p.add_argument("--vf-coef", type=float, default=0.5)
     p.add_argument("--max-grad-norm", type=float, default=0.5)
     p.add_argument("--target-kl", type=float, default=0.05, help="stop the epoch loop early above this KL")
-    p.add_argument("--icm-eta", type=float, default=0.01, help="intrinsic reward scale")
+    p.add_argument("--icm-eta", type=float, default=0.05, help="average curiosity bonus per step")
     p.add_argument("--icm-beta", type=float, default=0.2)
     p.add_argument("--icm-lr", type=float, default=1e-4)
     p.add_argument("--val-every", type=int, default=50, help="updates between validation runs (0 = off)")
@@ -83,16 +83,18 @@ def main():
     run_dir = Path("runs") / run_name
     (run_dir / "checkpoints").mkdir(parents=True, exist_ok=True)
     torch.backends.cudnn.benchmark = True
+    torch.backends.cudnn.allow_tf32 = torch.backends.cuda.matmul.allow_tf32 = True  # faster on RTX GPUs
 
     levels = levels_for(args.levels)
     envs = make_vec_env(levels, args.num_envs, asynchronous=not args.sync, history=history)
     n_actions = len(ACTIONS)
     model = build_policy(args.arch, n_actions, history).to(device)
-    opt = torch.optim.Adam(model.parameters(), lr=args.lr, eps=1e-5)
+    fused = device.type == "cuda"
+    opt = torch.optim.Adam(model.parameters(), lr=args.lr, eps=1e-5, fused=fused)
     icm = icm_opt = None
     if args.icm:
         icm = ICM(n_actions, beta=args.icm_beta).to(device)
-        icm_opt = torch.optim.Adam(icm.parameters(), lr=args.icm_lr)
+        icm_opt = torch.optim.Adam(icm.parameters(), lr=args.icm_lr, fused=fused)
     start_update = 0
     if args.resume:
         ckpt = torch.load(args.resume, map_location=device, weights_only=False)
@@ -124,7 +126,8 @@ def main():
         log.writeheader()
     upd_file = open(run_dir / "updates.csv", "a", newline="")
     upd_log = csv.DictWriter(upd_file, ["update", "step", "sps", "policy_loss", "value_loss", "entropy",
-                                        "approx_kl", "clip_frac", "intrinsic", "icm_inverse", "icm_forward",
+                                        "approx_kl", "clip_frac", "intrinsic", "intrinsic_std",
+                                        "intrinsic_capped", "icm_inverse", "icm_forward",
                                         "val_max_x", "val_flag"])
     if upd_file.tell() == 0:
         upd_log.writeheader()
@@ -166,14 +169,15 @@ def main():
             buf_nextv[T - 1] = torch.where(buf_end[T - 1].bool(), buf_nextv[T - 1], last_v)
 
         rewards = buf_rew
-        intrinsic_mean = icm_inv = icm_fwd = 0.0
+        intrinsic_mean = intrinsic_std = intrinsic_capped = icm_inv = icm_fwd = 0.0
         if icm is not None:
             with torch.no_grad():
                 flat_o, flat_n = buf_obs.reshape(T * N, *obs_shape), buf_next.reshape(T * N, *buf_next.shape[2:])
                 r_int = torch.cat([icm(flat_o[i:i + 1024], flat_n[i:i + 1024], buf_act.reshape(-1)[i:i + 1024])[0]
                                    for i in range(0, T * N, 1024)]).reshape(T, N)
-            r_int = (args.icm_eta * r_int).clamp(max=1.0)
-            intrinsic_mean = float(r_int.mean())
+            r_int = (args.icm_eta * icm.normalize(r_int)).clamp(max=1.0)
+            intrinsic_mean, intrinsic_std = float(r_int.mean()), float(r_int.std())
+            intrinsic_capped = float((r_int >= 1.0).float().mean())  # should stay near 0
             rewards = buf_rew + r_int
         adv, returns = compute_gae(rewards, buf_val, buf_nextv, buf_term, buf_end, args.gamma, args.lam)
 
@@ -208,7 +212,7 @@ def main():
                     icm_loss.backward()
                     nn.utils.clip_grad_norm_(icm.parameters(), args.max_grad_norm)
                     icm_opt.step()
-                    icm_inv, icm_fwd = float(inv), float(fwd)
+                    icm_inv, icm_fwd = float(inv.detach()), float(fwd.detach())
                 with torch.no_grad():
                     kl = float(((ratio - 1) - (logp - b_logp[mb])).mean())
                     kl_epoch.append(kl)
@@ -223,7 +227,9 @@ def main():
 
         row = {k: round(v / max(1, n_mb), 5) for k, v in stats.items()}
         row.update(update=update + 1, step=step, sps=int((step - start_update * N * T) / (time.time() - t0)),
-                   intrinsic=round(intrinsic_mean, 5), icm_inverse=round(icm_inv, 4), icm_forward=round(icm_fwd, 4))
+                   intrinsic=round(intrinsic_mean, 5), intrinsic_std=round(intrinsic_std, 5),
+                   intrinsic_capped=round(intrinsic_capped, 4),
+                   icm_inverse=round(icm_inv, 4), icm_forward=round(icm_fwd, 4))
         ckpt_extra = {"update": update + 1}
         if args.val_every and (update + 1) % args.val_every == 0:
             agent = Agent(run_name, "ppo", model.eval(), icm, history, device)

@@ -1,7 +1,7 @@
 """Library reference: Stable-Baselines3 PPO on exactly the same envs and preprocessing.
 
   pip install stable-baselines3
-  python train_sb3.py --steps 2000000 --run-name sb3_ppo
+  python train_sb3.py --steps 3000000 --run-name sb3_ppo
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ def main():
 
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--levels", default="train")
-    p.add_argument("--steps", type=int, default=2_000_000)
+    p.add_argument("--steps", type=int, default=3_000_000)
     p.add_argument("--num-envs", type=int, default=8)
     p.add_argument("--seed", type=int, default=495)
     p.add_argument("--device", default="auto")

@@ -24,6 +24,9 @@ def main():
     fig, axes = plt.subplots(2, 2, figsize=(14, 8))
     for run in args.runs:
         ep = pd.read_csv(run / "episodes.csv")
+        flags = ep[ep["flag"].astype(str).str.lower().isin(["true", "1", "1.0"])]
+        first = f"at agent step {int(flags['step'].min()):,}" if len(flags) else "not reached yet"
+        print(f"{run.name}: first flag {first} ({len(flags)} flags in {len(ep)} episodes)")
         roll = lambda c: ep[c].astype(float).rolling(args.window, min_periods=1).mean()
         axes[0, 0].plot(ep.step, roll("max_x"), label=run.name)
         axes[0, 1].plot(ep.step, roll("return"), label=run.name)

@@ -115,7 +115,13 @@ class TransformerActorCritic(nn.Module):
 
 
 class ICM(nn.Module):
-    """Intrinsic Curiosity Module. Works on the last 4 frames of an observation."""
+    """Intrinsic Curiosity Module. Works on the last 4 frames of an observation.
+
+    Features are layer-normalized and the forward error is averaged over them. Without this nothing bounds
+    the feature scale: the error grows without limit and the bonus saturates at its cap.
+    The intrinsic reward is that error relative to its recent average (`error_scale`), so a typical step
+    gives about 1 and an unusually surprising one gives more, however small the raw error becomes.
+    """
 
     def __init__(self, n_actions: int, frames: int = 4, beta: float = 0.2):
         super().__init__()
@@ -128,19 +134,30 @@ class ICM(nn.Module):
         feat = 32 * 6 * 6
         self.inverse = nn.Sequential(nn.Linear(2 * feat, 256), nn.ReLU(), nn.Linear(256, n_actions))
         self.forward_model = nn.Sequential(nn.Linear(feat + n_actions, 256), nn.ReLU(), nn.Linear(256, feat))
+        self.register_buffer("error_scale", torch.tensor(0.0))  # saved in checkpoints, used by the viewer
+
+    @torch.no_grad()
+    def normalize(self, reward, decay: float = 0.95):
+        """Update the running error scale from one rollout of `forward` rewards and rescale them to it."""
+        old = self.error_scale.clone()
+        error = reward * (old if old > 0 else 1.0)
+        self.error_scale.copy_(decay * old + (1 - decay) * error.mean() if old > 0 else error.mean())
+        return error / self.error_scale.clamp(min=1e-8)
 
     def _encode(self, obs):
-        return self.phi(obs[:, -self.frames:].float() / 255.0)
+        phi = self.phi(obs[:, -self.frames:].float() / 255.0)
+        return F.layer_norm(phi, phi.shape[1:])
 
     def forward(self, obs, next_obs, actions):
         """Return (intrinsic reward per sample, inverse loss, forward loss)."""
         phi, phi_next = self._encode(obs), self._encode(next_obs)
         one_hot = F.one_hot(actions, self.n_actions).float()
         pred_next = self.forward_model(torch.cat([phi, one_hot], 1))
-        forward_error = 0.5 * (pred_next - phi_next.detach()).pow(2).sum(1)
+        forward_error = 0.5 * (pred_next - phi_next.detach()).pow(2).mean(1)
         inverse_logits = self.inverse(torch.cat([phi, phi_next], 1))
         inverse_loss = F.cross_entropy(inverse_logits, actions)
-        return forward_error.detach(), inverse_loss, forward_error.mean()
+        scale = self.error_scale if self.error_scale > 0 else 1.0
+        return forward_error.detach() / scale, inverse_loss, forward_error.mean()
 
     def loss(self, obs, next_obs, actions):
         _, inverse_loss, forward_loss = self(obs, next_obs, actions)

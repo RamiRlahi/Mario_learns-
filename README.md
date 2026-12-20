@@ -1,151 +1,106 @@
-# Learning to Play Super Mario Bros. with DQN and Temporal Attention
+# MarioMind: Curiosity-Driven, Memory-Augmented PPO Agent for Super Mario Bros
 
-CS495 Deep Learning project. The project studies whether temporal self-attention can improve a pixel-based Mario policy over a convolutional DQN baseline under the same environment and training budget.
+CS495 Deep Learning, Fall 2026 (Theme 4: Robotics, Simulation & Gaming AI).
+Team: Skander Bedoui, Rami Riahi, Mohamed Aymen Hassini, Mohamed Lassad Boubarma.
 
-## Research questions
+MarioMind learns to play Super Mario Bros from raw game frames only. It is a **PPO actor-critic** with a
+**CNN encoder**, a **causal Transformer over the last 16 frames** and an **ICM curiosity module**, written and
+trained from scratch in **PyTorch**. Baselines: random agent, DQN, a CNN-only PPO and Stable-Baselines3 PPO.
 
-1. Can a value-based reinforcement-learning agent learn useful behavior from game frames and environment rewards?
-2. Does attending across recent frames improve episode return and level progress compared with treating the frame stack as CNN input channels?
+## How the repo maps to the proposal
 
-The transformer is a research comparison, not an assumed winner. Both models use the same DQN algorithm, preprocessing, action set, optimizer, replay settings, and evaluation seeds.
-
-## What is implemented
-
-- `wrappers.py`: Gymnasium environment, seven-action Joypad mapping, four-frame action skip with reward accumulation, grayscale conversion, resizing, and frame stacking.
-- `test_env.py`: continuous random-action display demo; close the window or press `q` to exit.
-- `models.py`: shared CNN-DQN baseline and CNN-per-frame plus causal Transformer encoder DQN.
-- `replay_buffer.py`, `dqn_agent.py`: uint8 replay memory, epsilon-greedy action selection, target network, Bellman targets, and Huber-loss updates.
-- `train.py`: configurable training runs with saved checkpoints, settings, and episode CSV logs.
-- `evaluate.py`: greedy checkpoint evaluation or a random-action baseline, with optional rendering.
-- `plot_results.py`, `compare_results.py`: training curves and multi-run comparison tables/plots.
-
-## Pipeline
-
-```mermaid
-flowchart LR
-  A[ NES game frame ] --> B[ Skip action and sum reward ]
-  B --> C[ Grayscale, resize to 84 x 84 ]
-  C --> D[ Recent frame stack ]
-  D --> E{ Q network }
-  E --> F[ CNN-DQN ]
-  E --> G[ CNN frame encoder + causal Transformer ]
-  F --> H[ Q value for each of 7 actions ]
-  G --> H
-  H --> I[ Epsilon-greedy action ]
-  I --> A
-  I --> J[ Replay memory and Bellman update ]
-  J --> E
-```
-
-## Model details
-
-### CNN-DQN baseline
-
-The baseline receives a stack of grayscale frames as image channels. Its visual encoder has three convolutional layers (32, 64, 64 filters), followed by a 128-unit dense layer and a seven-value output layer. Each output estimates the long-term value of one controller action. The compact head keeps its parameter count close to the temporal model for a fairer comparison.
-
-### CNN-Transformer DQN
-
-The comparison model applies a shared three-layer CNN to each frame separately, maps every frame to a 128-dimensional token, adds learned position embeddings, and passes the sequence through two causal Transformer blocks (four attention heads, 128 model dimensions, 0.1 dropout). A value head maps the most recent contextualized token to seven action values. Causal masking prevents a time step from attending to later frames.
-
-Both models are trained from reward feedback, not human-labeled actions. For transition \((s,a,r,s',d)\), the target is:
-
-\[
-y = r + \gamma(1-d)\max_{a'}Q_{target}(s', a')
-\]
-
-The selected action value is optimized with Huber loss and Adam. The target network is periodically synchronized from the online network. The replay memory stores image observations as `uint8` to limit RAM use. At the default 5,000-transition capacity, the current and next-state image arrays use about 270 MB.
-
-## Environment and generated experience
-
-The project uses `SuperMarioBros-v0`. The emulator generates transitions online as the agent interacts with the game; there is no static image dataset or manual labeling. The default preprocessing uses `skip=4`, grayscale 84 x 84 frames, a four-frame stack, and the seven `SIMPLE_MOVEMENT` actions. The included benchmark is limited to this environment/version and is not evidence of general game-playing ability.
-
-No personal data is collected. If you publish or redistribute project artifacts, check the course and package terms for the game assets and avoid including ROM files or other assets unless you have permission to distribute them.
+| Proposal item | Where |
+|---|---|
+| Data from `gym-super-mario-bros`, frames + rewards collected while playing | `envs.py` |
+| Preprocessing: grayscale, 84x84, frame skip, frame stack (+ flicker max-pool, HUD crop, stuck timeout, reward/15 from D2) | `envs.py` |
+| Split by level: train 1-1/1-2/1-3, val 1-4, unseen test 2-1/3-1/4-1 | `envs.SPLITS` |
+| CNN reads the frames | `networks.nature_cnn` |
+| Transformer remembers the last 16 frames | `networks.TransformerActorCritic` |
+| Actor-critic + PPO | `train_ppo.py` |
+| Curiosity module (ICM) | `networks.ICM`, `train_ppo.py --icm` |
+| Baselines: random, DQN, library PPO (SB3) | `evaluate.py --checkpoint random`, `train_dqn.py`, `train_sb3.py` |
+| Metrics: completion rate, distance reached, training speed | `evaluate.py`, `episodes.csv`/`updates.csv` (`sps`) |
+| Gradio demo of the agent playing live | `app.py` |
+| See how the model sees the game | `watch.py` |
 
 ## Setup
-
-Python 3.13 (64-bit) is recommended for the current Windows emulator wheels.
-TensorFlow on native Windows runs on CPU; use WSL2 for current CUDA GPU support. [TensorFlow installation notes](https://www.tensorflow.org/install/pip#software_requirements)
 
 ```powershell
 py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-On macOS/Linux, create and activate a Python 3.13 virtual environment, then run `pip install -r requirements.txt`.
+A GPU is strongly recommended for the Transformer (on CPU it runs at about 25 steps/s, CNN PPO about 200).
+On Colab use `colab_train.ipynb`.
 
-## Run the project
-
-Start the random-action display demo:
-
-```powershell
-python test_env.py
-```
-
-Train a CNN baseline:
+## Train
 
 ```powershell
-python train.py --architecture cnn --steps 100000 --seed 7 --run-name cnn_seed7
+python train_ppo.py --arch transformer --icm --steps 3000000 --run-name mariomind
+python train_ppo.py --arch cnn --steps 3000000 --run-name ppo_cnn
+python train_ppo.py --arch transformer --steps 3000000 --run-name ppo_transformer
+python train_ppo.py --arch cnn --icm --steps 3000000 --run-name ppo_cnn_icm
+python train_dqn.py --steps 1000000 --run-name dqn
+python train_sb3.py --steps 3000000 --run-name sb3_ppo
 ```
 
-Train the temporal Transformer comparison with the same budget and seed:
+Each run writes `runs/<name>/config.json`, `episodes.csv` (one row per episode), `updates.csv` (losses,
+entropy, KL, curiosity, steps/s, validation score), and `checkpoints/best.pt` (best on the validation level
+1-4) and `checkpoints/last.pt`. Continue a run with `--resume runs/<name>/checkpoints/last.pt`.
+`--levels 1-1` trains on one level only (the first objective: complete World 1-1).
+
+## Evaluate and compare
 
 ```powershell
-python train.py --architecture transformer --steps 100000 --seed 7 --run-name transformer_seed7
+python evaluate.py --checkpoint runs/mariomind/checkpoints/best.pt --levels all --episodes 10
+python evaluate.py --checkpoint random --levels all --episodes 10
+python evaluate.py --checkpoint runs/sb3_ppo/model.zip --levels all --episodes 10
+python compare_results.py runs/mariomind/evaluation/summary.json runs/ppo_cnn/evaluation/summary.json runs/dqn/evaluation/summary.json runs/sb3_ppo/evaluation/summary.json runs/random/evaluation/summary.json
+python plot_results.py runs/mariomind runs/ppo_cnn
 ```
 
-Runs are written under `runs/<run-name>/`, including `config.json`, `episodes.csv`, `training_summary.json`, and final/best Keras checkpoints. The 100,000-step command is an experiment setting, not a promise that the agent will finish a level. Early learning can be noisy; train multiple seeds and increase the budget if time and hardware allow.
+The test levels are never used for training or checkpoint selection, so the `test` row measures generalization.
 
-Evaluate a saved model on ten fixed evaluation seeds:
+## See how the model sees the game
 
 ```powershell
-python evaluate.py --checkpoint runs/cnn_seed7/checkpoints/best_model.keras --episodes 10 --seed 1000
-python evaluate.py --checkpoint runs/transformer_seed7/checkpoints/best_model.keras --episodes 10 --seed 1000
-python evaluate.py --random-baseline --episodes 10 --seed 1000
+python watch.py --checkpoint runs/mariomind/checkpoints/best.pt --level 1-1
 ```
 
-The evaluator saves episode-level CSV and `summary.json` results. Add `--render` to watch a policy. If the run ends before a `best_model.keras` checkpoint exists, evaluate `final_model.keras` instead.
+The network is drawn on top of the gameplay:
 
-Plot training and aggregate results:
+* **model input**: the 84x84 grayscale frame the network actually receives (HUD cropped), with a saliency
+  heat map of the pixels that most change the chosen action's score; the most salient cells are boxed.
+* **hidden nodes**: the units that most influence the decision (darker = more active).
+* **outputs**: one box per action, filled by its probability; the chosen action is blue.
+* **lines**: green pushes an action up, red pushes it down.
+* **memory strip**: the frames the model remembers; for the Transformer, the bars show how much the newest
+  frame attends to each past frame.
+* **banner**: return, distance, the critic's value estimate and the curiosity bonus.
 
-```powershell
-python plot_results.py --run-dir runs/cnn_seed7
-python compare_results.py runs/cnn_seed7/evaluation/summary.json runs/transformer_seed7/evaluation/summary.json runs/random_baseline/evaluation/summary.json
-```
+Keys: `space` pause, `n` step, `s` heat map on/off, `g` greedy/sampled, `+`/`-` speed, `q` quit.
+`--save play.mp4 --headless` records a video instead of opening a window. Use `--checkpoint random` to try it
+before training. The same view runs in the browser with `python app.py`.
 
-For a stronger comparison, repeat each learned architecture with at least three training seeds. Evaluate all checkpoints on the same ten or more evaluation seeds, then pass every `summary.json` to `compare_results.py`. The reported standard deviation is across training-run means, so use multiple independent training runs when making model-level claims.
+## Files
 
-## Metrics
-
-- **Mean episode return:** \(\bar{R}=\frac{1}{N}\sum_i R_i\), where \(R_i\) is the sum of unclipped environment rewards in evaluation episode \(i\). Higher is better; it summarizes the total reward collected.
-- **Mean maximum x-position:** average of the greatest horizontal position reached in each episode. Higher means more level progress; it is useful when the agent does not reach the flag.
-- **Completion rate:** \(\frac{1}{N}\sum_i \mathbf{1}[\texttt{flag\_get}_i]\). This is the fraction of evaluation episodes that reach the level flag.
-- **Episode length:** number of agent decisions until termination/truncation or the evaluator's step limit. Interpret alongside return because a long episode is not necessarily a successful one.
-- **Training loss:** Huber TD loss, used as a diagnostic of optimization, not as a gameplay-performance metric.
-
-Use identical environment settings and evaluation seeds for all models. Report the mean and variation across independent training seeds; do not compare one lucky run against one unlucky run.
-
-## Course connection
-
-- **Foundations of Deep Learning:** dense layers, forward/backpropagation, Huber loss, Adam, hyperparameters, and empirical evaluation.
-- **Convolutional Neural Networks:** learned image filters, convolutional feature extraction, and CNN backpropagation.
-- **Sequence Models:** temporal input and the LSTM/sequence-model comparison is a natural extension.
-- **Transformers:** token/position representations, causal self-attention, residual/normalization blocks, and feed-forward layers are used in the temporal comparison.
-- **Beyond the lecture examples:** DQN supplies the reinforcement-learning objective, replay memory, epsilon-greedy exploration, and target network.
-
-## Limitations and next experiments
-
-- The project starts with a four-frame history, which captures only short-term motion. A longer history or a CNN-LSTM model can test whether extra memory helps.
-- DQN training is stochastic and can be slow on CPU. A short run is useful for checking the pipeline but is not enough to claim that Mario has learned robust play.
-- The Transformer has more components and may be less stable or slower than the CNN baseline. Compare learning curves, multiple seeds, reward, progress, and completion rather than assuming attention improves results.
-- The current benchmark is one game environment and one level configuration. Generalization would require evaluation on held-out levels/settings.
+| File | Purpose |
+|---|---|
+| `envs.py` | env creation, wrappers, level split, vectorized envs |
+| `networks.py` | CNN / Transformer actor-critics, ICM, DQN Q-network |
+| `agents.py` | checkpoint save/load, one interface for every agent, `inspect()` for the visualizer |
+| `train_ppo.py` | PPO (+Transformer, +ICM) |
+| `train_dqn.py`, `train_sb3.py` | baselines |
+| `evaluate.py`, `compare_results.py`, `plot_results.py` | metrics, tables, curves |
+| `vision.py`, `watch.py`, `app.py` | model-vision renderer, desktop viewer, Gradio demo |
 
 ## References
 
-1. V. Mnih et al., “Human-level control through deep reinforcement learning,” *Nature*, vol. 518, pp. 529–533, 2015. [https://doi.org/10.1038/nature14236](https://doi.org/10.1038/nature14236)
-2. A. Vaswani et al., “Attention Is All You Need,” *NeurIPS*, 2017. [https://arxiv.org/abs/1706.03762](https://arxiv.org/abs/1706.03762)
-3. J. Parisotto et al., “Stabilizing Transformers for Reinforcement Learning,” *ICML*, 2020. [https://proceedings.mlr.press/v119/parisotto20a.html](https://proceedings.mlr.press/v119/parisotto20a.html)
-4. Farama Foundation, “Gymnasium Documentation.” [https://gymnasium.farama.org/](https://gymnasium.farama.org/)
-5. Kautenja, “gym-super-mario-bros.” [https://github.com/Kautenja/gym-super-mario-bros](https://github.com/Kautenja/gym-super-mario-bros)
-6. CS495 course materials: Chapter 1, *Foundations of Deep Learning*; Chapter 2, *Convolutional Neural Networks*; Chapter 3, *Sequence Models and Applications*; Chapter 4, *Transformers*.
+1. J. Schulman et al., "Proximal Policy Optimization Algorithms," 2017. https://arxiv.org/abs/1707.06347
+2. D. Pathak et al., "Curiosity-driven Exploration by Self-supervised Prediction," ICML 2017. https://arxiv.org/abs/1705.05363
+3. A. Vaswani et al., "Attention Is All You Need," NeurIPS 2017. https://arxiv.org/abs/1706.03762
+4. V. Mnih et al., "Human-level control through deep reinforcement learning," Nature 518, 2015.
+5. H. van Hasselt et al., "Deep Reinforcement Learning with Double Q-learning," AAAI 2016.
+6. K. Simonyan et al., "Deep Inside Convolutional Networks: Visualising Image Classification Models and Saliency Maps," 2013.
+7. Kautenja, gym-super-mario-bros. https://github.com/Kautenja/gym-super-mario-bros

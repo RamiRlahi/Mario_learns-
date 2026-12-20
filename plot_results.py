@@ -1,41 +1,48 @@
-"""Create a training curve from a run's episodes.csv."""
+"""Plot training curves (distance, return, completion, losses) for one or more runs.
+
+  python plot_results.py runs/ppo_cnn runs/mariomind
+"""
 
 from __future__ import annotations
 
 import argparse
-import csv
 from pathlib import Path
 
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
+import pandas as pd
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run-dir", type=Path, required=True)
-    args = parser.parse_args()
-    csv_path = args.run_dir / "episodes.csv"
-    with csv_path.open(newline="", encoding="utf-8") as stream:
-        rows = list(csv.DictReader(stream))
-    if not rows:
-        raise ValueError(f"No completed episodes found in {csv_path}")
-    episodes = np.asarray([int(row["episode"]) for row in rows])
-    returns = np.asarray([float(row["return"]) for row in rows])
-    window = min(10, len(returns))
-    smooth = np.convolve(returns, np.ones(window) / window, mode="valid")
-
-    fig, ax = plt.subplots(figsize=(8.5, 4.8), constrained_layout=True)
-    ax.plot(episodes, returns, color="#a8b3c7", linewidth=1, label="Episode return")
-    ax.plot(episodes[window - 1 :], smooth, color="#177e89", linewidth=2.2, label=f"Moving mean ({window})")
-    ax.set(title="Mario DQN training progress", xlabel="Episode", ylabel="Undiscounted episode return")
-    ax.grid(alpha=0.25)
-    ax.legend(frameon=False)
-    output = args.run_dir / "training_curve.png"
-    fig.savefig(output, dpi=180)
-    print(f"Saved {output}")
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("runs", nargs="+", type=Path)
+    p.add_argument("--window", type=int, default=100)
+    p.add_argument("--output", type=Path, default=None)
+    args = p.parse_args()
+    fig, axes = plt.subplots(2, 2, figsize=(14, 8))
+    for run in args.runs:
+        ep = pd.read_csv(run / "episodes.csv")
+        roll = lambda c: ep[c].astype(float).rolling(args.window, min_periods=1).mean()
+        axes[0, 0].plot(ep.step, roll("max_x"), label=run.name)
+        axes[0, 1].plot(ep.step, roll("return"), label=run.name)
+        axes[1, 0].plot(ep.step, roll("flag"), label=run.name)
+        upd = run / "updates.csv"
+        if upd.exists():
+            u = pd.read_csv(upd)
+            axes[1, 1].plot(u.step, u.entropy, label=f"{run.name} entropy")
+            if u.intrinsic.abs().sum() > 0:
+                axes[1, 1].plot(u.step, u.intrinsic * 100, "--", label=f"{run.name} curiosity x100")
+    for ax, t in zip(axes.ravel(), ["distance (max x)", "episode return", "completion rate",
+                                    "policy entropy / curiosity"]):
+        ax.set_title(t)
+        ax.set_xlabel("agent steps")
+        ax.legend(fontsize=8)
+    fig.tight_layout()
+    out = args.output or (args.runs[0] / "training_curves.png")
+    fig.savefig(out, dpi=120)
+    print("saved", out)
 
 
 if __name__ == "__main__":

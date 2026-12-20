@@ -1,145 +1,96 @@
-"""Evaluate a saved Q-network over fresh game episodes."""
+"""Evaluate a checkpoint (or the random agent) on the train / val / unseen-test levels.
+
+  python evaluate.py --checkpoint runs/mariomind/checkpoints/best.pt --levels all --episodes 10
+  python evaluate.py --checkpoint random --levels all
+  python evaluate.py --checkpoint runs/sb3_ppo/model.zip --levels test
+"""
 
 from __future__ import annotations
 
 import argparse
 import csv
 import json
+import time
 from pathlib import Path
 
-import cv2
 import numpy as np
-import tensorflow as tf
 
-# Importing dqn_agent registers the custom transformer layers for Keras loading.
-from dqn_agent import DQNAgent  # noqa: F401
-from wrappers import make_mario_env
+from envs import LEVEL_TO_SPLIT, levels_for, make_env
 
 
-def parse_args():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", type=Path)
-    parser.add_argument("--random-baseline", action="store_true")
-    parser.add_argument("--episodes", type=int, default=10)
-    parser.add_argument("--seed", type=int, default=1000)
-    parser.add_argument("--stack-size", type=int, default=None)
-    parser.add_argument("--skip", type=int, default=None)
-    parser.add_argument("--max-steps", type=int, default=20_000)
-    parser.add_argument("--render", action="store_true")
-    parser.add_argument("--output-dir", type=Path, default=None)
-    parser.add_argument("--tf-threads", type=int, default=4)
-    return parser.parse_args()
+def run_episodes(agent, levels, episodes, greedy=False, seed=1000, history=None, max_steps=3000):
+    """Play `episodes` episodes per level. Returns one dict per episode."""
+    rows = []
+    for level in levels:
+        env = make_env(level, history=history or agent.history, max_steps=max_steps)
+        for ep in range(episodes):
+            obs, info = env.reset(seed=seed + ep)
+            done, t0 = False, time.time()
+            while not done:
+                obs, _, term, trunc, info = env.step(agent.act(obs, greedy))
+                done = term or trunc
+            rows.append({"agent": agent.name, "level": level, "split": LEVEL_TO_SPLIT.get(level, "-"),
+                         "episode": ep, "return": info["ep_return"], "max_x": info["ep_max_x"],
+                         "flag": info["ep_flag"], "length": info["ep_len"], "stuck": info.get("stuck", False),
+                         "steps_per_sec": round(info["ep_len"] / max(1e-6, time.time() - t0), 1)})
+        env.close()
+    return rows
+
+
+def summarize(rows):
+    out = {}
+    for key in ["train", "val", "test", "all"]:
+        sel = [r for r in rows if key == "all" or r["split"] == key]
+        if sel:
+            out[key] = {"episodes": len(sel),
+                        "completion_rate": float(np.mean([r["flag"] for r in sel])),
+                        "mean_max_x": float(np.mean([r["max_x"] for r in sel])),
+                        "std_max_x": float(np.std([r["max_x"] for r in sel])),
+                        "mean_return": float(np.mean([r["return"] for r in sel]))}
+    per_level = {}
+    for level in dict.fromkeys(r["level"] for r in rows):
+        sel = [r for r in rows if r["level"] == level]
+        per_level[level] = {"completion_rate": float(np.mean([r["flag"] for r in sel])),
+                            "mean_max_x": float(np.mean([r["max_x"] for r in sel]))}
+    out["per_level"] = per_level
+    return out
 
 
 def main():
-    args = parse_args()
-    if args.episodes < 1 or args.max_steps < 1:
-        raise ValueError("episodes and max-steps must be positive")
-    if bool(args.checkpoint) == bool(args.random_baseline):
-        raise ValueError("Provide exactly one of --checkpoint or --random-baseline")
-    run_config = {}
-    if args.checkpoint:
-        config_path = args.checkpoint.parent.parent / "config.json"
-        if config_path.exists():
-            run_config = json.loads(config_path.read_text(encoding="utf-8"))
-    args.stack_size = args.stack_size or run_config.get("stack_size", 4)
-    args.skip = args.skip or run_config.get("skip", 4)
-    tf.config.threading.set_intra_op_parallelism_threads(args.tf_threads)
-    tf.config.threading.set_inter_op_parallelism_threads(1)
-    model = tf.keras.models.load_model(args.checkpoint, compile=False) if args.checkpoint else None
-    env = make_mario_env(
-        render_mode="rgb_array" if args.render else None,
-        shape=(84, 84),
-        stack_size=args.stack_size,
-        skip=args.skip,
-    )
-    default_name = "random_baseline" if args.random_baseline else args.checkpoint.parent.parent.name
-    output_dir = args.output_dir or Path("runs") / default_name / "evaluation"
-    output_dir.mkdir(parents=True, exist_ok=True)
-    rows = []
+    from agents import load_agent
 
-    try:
-        for episode_index in range(args.episodes):
-            state, info = env.reset(seed=args.seed + episode_index)
-            env.action_space.seed(args.seed + episode_index)
-            total_return = 0.0
-            max_x_position = int(info.get("x_pos", 0))
-            final_info = info
-            length = 0
-            for length in range(1, args.max_steps + 1):
-                if args.random_baseline:
-                    action = int(env.action_space.sample())
-                else:
-                    q_values = model(np.asarray(state, dtype=np.float32)[None, ...], training=False).numpy()[0]
-                    action = int(np.argmax(q_values))
-                state, reward, terminated, truncated, info = env.step(action)
-                total_return += float(reward)
-                max_x_position = max(max_x_position, int(info.get("x_pos", 0)))
-                final_info = info
-                if args.render:
-                    frame = env.render()
-                    cv2.imshow("Mario DQN Evaluation", cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
-                    if (cv2.waitKey(1) & 0xFF) == ord("q"):
-                        raise KeyboardInterrupt
-                    if cv2.getWindowProperty("Mario DQN Evaluation", cv2.WND_PROP_VISIBLE) < 1:
-                        raise KeyboardInterrupt
-                if terminated or truncated:
-                    break
-            rows.append(
-                {
-                    "episode": episode_index + 1,
-                    "seed": args.seed + episode_index,
-                    "return": total_return,
-                    "length": length,
-                    "max_x_position": max_x_position,
-                    "world": final_info.get("world", ""),
-                    "stage": final_info.get("stage", ""),
-                    "flag_get": bool(final_info.get("flag_get", False)),
-                }
-            )
-            print(
-                f"episode={episode_index + 1:>2} return={total_return:>9.1f} "
-                f"length={length:>5} max_x={max_x_position} "
-                f"flag_get={bool(final_info.get('flag_get', False))}"
-            )
-    except KeyboardInterrupt:
-        print("Evaluation stopped by user.")
-    finally:
-        env.close()
-        if args.render:
-            cv2.destroyAllWindows()
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--checkpoint", default="random", help='.pt, SB3 .zip, or "random"')
+    p.add_argument("--levels", default="all", help="train / val / test / all / comma list")
+    p.add_argument("--episodes", type=int, default=10)
+    p.add_argument("--seed", type=int, default=1000)
+    p.add_argument("--greedy", action="store_true", help="argmax actions (default: sample from the policy)")
+    p.add_argument("--device", default="auto")
+    p.add_argument("--output-dir", type=Path, default=None)
+    args = p.parse_args()
 
-    if not rows:
-        return
-    csv_path = output_dir / "episodes.csv"
-    with csv_path.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+    agent = load_agent(args.checkpoint, args.device)
+    rows = run_episodes(agent, levels_for(args.levels), args.episodes, args.greedy, args.seed)
+    summary = {"agent": agent.name, "checkpoint": str(args.checkpoint), "greedy": args.greedy, **summarize(rows)}
+    if args.output_dir:
+        out = args.output_dir
+    elif args.checkpoint == "random":
+        out = Path("runs/random/evaluation")
+    else:
+        ck = Path(args.checkpoint)
+        out = (ck.parent.parent if ck.parent.name == "checkpoints" else ck.parent) / "evaluation"
+    out.mkdir(parents=True, exist_ok=True)
+    with open(out / "episodes.csv", "w", newline="") as f:
+        writer = csv.DictWriter(f, list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    returns = np.asarray([row["return"] for row in rows], dtype=np.float64)
-    progress = np.asarray([row["max_x_position"] for row in rows], dtype=np.float64)
-    summary = {
-        "checkpoint": str(args.checkpoint.resolve()) if args.checkpoint else None,
-        "architecture": model.name if model is not None else None,
-        "baseline": "random" if args.random_baseline else "greedy_policy",
-        "evaluation_seed_start": args.seed,
-        "stack_size": args.stack_size,
-        "frame_skip": args.skip,
-        "max_steps_per_episode": args.max_steps,
-        "episodes_evaluated": len(rows),
-        "mean_return": float(returns.mean()),
-        "std_return": float(returns.std(ddof=1)) if len(rows) > 1 else 0.0,
-        "median_return": float(np.median(returns)),
-        "mean_max_x_position": float(progress.mean()),
-        "completion_rate": float(np.mean([row["flag_get"] for row in rows])),
-        "episodes": rows,
-    }
-    summary_path = output_dir / "summary.json"
-    summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print(f"\nMean return: {summary['mean_return']:.1f} +/- {summary['std_return']:.1f}")
-    print(f"Mean max x-position: {summary['mean_max_x_position']:.1f}")
-    print(f"Completion rate: {summary['completion_rate']:.0%}")
-    print(f"Saved evaluation to {summary_path}")
+    (out / "summary.json").write_text(json.dumps(summary, indent=2))
+    for split in ["train", "val", "test"]:
+        if split in summary:
+            s = summary[split]
+            print(f"{split:5s}: completion {s['completion_rate']:.0%}  distance {s['mean_max_x']:.0f}"
+                  f" +/- {s['std_max_x']:.0f}  return {s['mean_return']:.0f}")
+    print("saved", out / "summary.json")
 
 
 if __name__ == "__main__":

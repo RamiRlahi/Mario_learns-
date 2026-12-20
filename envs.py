@@ -1,0 +1,233 @@
+"""Super Mario Bros environments and preprocessing (same pipeline as the D2 notebook).
+
+Pipeline: raw 240x256x3 -> repeat action 4 frames + max-pool last 2 (flicker) -> one life per
+episode -> truncate when stuck -> crop HUD -> grayscale -> 84x84 -> stack the last k frames
+-> reward / 15.  The same `make_env` is used for training, evaluation, `watch.py` and the demo.
+"""
+
+from __future__ import annotations
+
+import functools
+from collections import deque
+
+import cv2
+import gymnasium as gym
+import gym_super_mario_bros  # noqa: F401  (registers the SuperMarioBros-* ids)
+import numpy as np
+from gym_super_mario_bros.actions import SIMPLE_MOVEMENT
+from nes_py.wrappers import JoypadSpace
+
+# Level split from the proposal / D2 notebook: split by level, never by frame.
+SPLITS = {"train": ["1-1", "1-2", "1-3"], "val": ["1-4"], "test": ["2-1", "3-1", "4-1"]}
+LEVEL_TO_SPLIT = {level: split for split, levels in SPLITS.items() for level in levels}
+ACTIONS = SIMPLE_MOVEMENT
+ACTION_NAMES = ["+".join(buttons) for buttons in ACTIONS]
+HUD_ROWS = 32  # score / coins / world / timer rows carry no control information
+REWARD_SCALE = 1 / 15
+
+
+def levels_for(spec: str) -> list[str]:
+    """Turn "train", "test", "1-1" or "1-1,2-1" into a list of levels."""
+    if spec in SPLITS:
+        return list(SPLITS[spec])
+    if spec == "all":
+        return [level for levels in SPLITS.values() for level in levels]
+    return [level.strip() for level in spec.split(",") if level.strip()]
+
+
+class MaxAndSkip(gym.Wrapper):
+    """Repeat the action `skip` frames, sum rewards and max-pool the last two frames."""
+
+    def __init__(self, env, skip: int = 4):
+        super().__init__(env)
+        self.skip = skip
+        self.raw_frame = None  # last max-pooled RGB frame, used by the visualizer
+
+    def reset(self, **kwargs):
+        obs, info = self.env.reset(**kwargs)
+        self.raw_frame = obs
+        return obs, info
+
+    def step(self, action):
+        total, frames = 0.0, deque(maxlen=2)
+        terminated = truncated = False
+        info = {}
+        for _ in range(self.skip):
+            obs, reward, terminated, truncated, info = self.env.step(action)
+            frames.append(obs)
+            total += reward
+            if terminated or truncated:
+                break
+        obs = frames[-1] if len(frames) == 1 else np.maximum(frames[0], frames[1])
+        self.raw_frame = obs
+        return obs, total, terminated, truncated, info
+
+
+class EpisodicLife(gym.Wrapper):
+    """End the episode as soon as Mario loses a life."""
+
+    def reset(self, **kwargs):
+        obs, info = self.env.reset(**kwargs)
+        self.lives = info.get("life", 2)
+        return obs, info
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        lives = info.get("life", self.lives)
+        if lives < self.lives:
+            terminated = True
+        self.lives = lives
+        return obs, reward, terminated, truncated, info
+
+
+class NoProgressTimeout(gym.Wrapper):
+    """Truncate when max x has not improved for `patience` steps, or after `max_steps`."""
+
+    def __init__(self, env, patience: int = 150, max_steps: int = 3000):
+        super().__init__(env)
+        self.patience, self.max_steps = patience, max_steps
+
+    def reset(self, **kwargs):
+        obs, info = self.env.reset(**kwargs)
+        self.best_x, self.since, self.t = info.get("x_pos", 0), 0, 0
+        return obs, info
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        self.t += 1
+        if info.get("x_pos", 0) > self.best_x:
+            self.best_x, self.since = info["x_pos"], 0
+        else:
+            self.since += 1
+        stuck = self.patience > 0 and self.since >= self.patience
+        if not terminated and (stuck or self.t >= self.max_steps):
+            truncated = True
+        info["stuck"] = stuck
+        return obs, reward, terminated, truncated, info
+
+
+class ProcessFrame(gym.ObservationWrapper):
+    """Crop the HUD, convert to grayscale and resize to size x size (uint8)."""
+
+    def __init__(self, env, size: int = 84, crop_hud: bool = True):
+        super().__init__(env)
+        self.size, self.crop_hud = size, crop_hud
+        self.observation_space = gym.spaces.Box(0, 255, (size, size), np.uint8)
+
+    def observation(self, obs):
+        if self.crop_hud:
+            obs = obs[HUD_ROWS:]
+        gray = cv2.cvtColor(obs, cv2.COLOR_RGB2GRAY)
+        return cv2.resize(gray, (self.size, self.size), interpolation=cv2.INTER_AREA)
+
+
+class FrameStack(gym.Wrapper):
+    """Stack the last k processed frames -> (k, H, W) uint8. Pads with the first frame."""
+
+    def __init__(self, env, k: int = 4):
+        super().__init__(env)
+        self.k = k
+        self.frames = deque(maxlen=k)
+        h, w = env.observation_space.shape
+        self.observation_space = gym.spaces.Box(0, 255, (k, h, w), np.uint8)
+
+    def reset(self, **kwargs):
+        obs, info = self.env.reset(**kwargs)
+        for _ in range(self.k):
+            self.frames.append(obs)
+        return np.stack(self.frames), info
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        self.frames.append(obs)
+        return np.stack(self.frames), reward, terminated, truncated, info
+
+
+class EpisodeStats(gym.Wrapper):
+    """Track raw return / distance / flag; report them in `info` on the last step."""
+
+    def __init__(self, env, level: str):
+        super().__init__(env)
+        self.level = level
+
+    def reset(self, **kwargs):
+        obs, info = self.env.reset(**kwargs)
+        self.ret, self.max_x, self.length = 0.0, info.get("x_pos", 0), 0
+        return obs, info
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        self.ret += reward
+        self.max_x = max(self.max_x, info.get("x_pos", 0))
+        self.length += 1
+        info["raw_reward"] = reward
+        if terminated or truncated:
+            info["ep_return"] = self.ret
+            info["ep_max_x"] = self.max_x
+            info["ep_flag"] = bool(info.get("flag_get", False))
+            info["ep_len"] = self.length
+        return obs, reward, terminated, truncated, info
+
+
+class RewardScale(gym.RewardWrapper):
+    def __init__(self, env, scale: float = REWARD_SCALE):
+        super().__init__(env)
+        self.scale = scale
+
+    def reward(self, reward):
+        return reward * self.scale
+
+
+def make_env(
+    level: str = "1-1",
+    history: int = 4,
+    skip: int = 4,
+    patience: int = 150,
+    max_steps: int = 3000,
+    crop_hud: bool = True,
+    scale_reward: bool = True,
+    render_mode: str | None = None,
+) -> gym.Env:
+    env = gym.make(f"SuperMarioBros-{level}-v0", render_mode=render_mode)
+    env = JoypadSpace(env, ACTIONS)
+    env = MaxAndSkip(env, skip)
+    env = EpisodicLife(env)
+    env = NoProgressTimeout(env, patience, max_steps)
+    env = EpisodeStats(env, level)
+    env = ProcessFrame(env, crop_hud=crop_hud)
+    env = FrameStack(env, history)
+    if scale_reward:
+        env = RewardScale(env)
+    return env
+
+
+def make_vec_env(levels: list[str], num_envs: int, asynchronous: bool = True, **env_kwargs):
+    """Vectorized envs; worker i plays levels[i % len(levels)]. Auto-resets in the same step."""
+    fns = [functools.partial(make_env, levels[i % len(levels)], **env_kwargs) for i in range(num_envs)]
+    vec_cls = gym.vector.AsyncVectorEnv if asynchronous and num_envs > 1 else gym.vector.SyncVectorEnv
+    return vec_cls(fns, autoreset_mode=gym.vector.AutoresetMode.SAME_STEP)
+
+
+def finished_episodes(infos: dict, dones: np.ndarray):
+    """Yield (env_index, stats dict) for every env that finished an episode this step."""
+    source = infos.get("final_info", infos)
+    for i in np.flatnonzero(dones):
+        mask = source.get("_ep_return")
+        if mask is not None and not mask[i]:
+            continue
+        yield int(i), {
+            "return": float(source["ep_return"][i]),
+            "max_x": float(source["ep_max_x"][i]),
+            "flag": bool(source["ep_flag"][i]),
+            "length": int(source["ep_len"][i]),
+        }
+
+
+def final_observations(infos: dict, next_obs: np.ndarray, dones: np.ndarray) -> np.ndarray:
+    """Return the true last observation for envs that auto-reset this step."""
+    out = next_obs.copy()
+    if dones.any() and "final_obs" in infos:
+        for i in np.flatnonzero(dones):
+            if infos.get("_final_obs", dones)[i]:
+                out[i] = infos["final_obs"][i]
+    return out

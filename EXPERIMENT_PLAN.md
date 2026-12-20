@@ -1,58 +1,33 @@
 # Experiment Plan
 
-## Question
+## Questions
 
-Under an identical DQN training setup and observation history, does a temporal Transformer over per-frame visual embeddings improve Mario's reward and progress compared with a compact CNN that consumes the same frame stack as channels?
+1. Can a from-scratch PPO agent complete World 1-1 from pixels?
+2. Does 16-frame Transformer memory help over a 4-frame CNN?
+3. Does ICM curiosity help exploration, especially on harder / unseen levels?
+4. How does MarioMind compare with random, DQN and a library PPO (SB3)?
 
-## Hypotheses
+## Conditions (ablation grid)
 
-- Both learned agents should eventually outperform the random-action policy on average if the run budget is sufficient.
-- The Transformer may use frame order more explicitly, but its extra attention mechanism may not help on a short four-frame history or a small data budget.
-- Results may vary noticeably by random seed; a single run is not enough to claim that one architecture is better.
+| Run | Command |
+|---|---|
+| Random | `python evaluate.py --checkpoint random --levels all` |
+| DQN | `python train_dqn.py --run-name dqn` |
+| SB3 PPO | `python train_sb3.py --run-name sb3_ppo` |
+| PPO CNN | `python train_ppo.py --arch cnn --run-name ppo_cnn` |
+| PPO CNN + ICM | `python train_ppo.py --arch cnn --icm --run-name ppo_cnn_icm` |
+| PPO Transformer | `python train_ppo.py --arch transformer --run-name ppo_transformer` |
+| MarioMind (Transformer + ICM) | `python train_ppo.py --arch transformer --icm --run-name mariomind` |
 
-## Experimental conditions
+All PPO runs share: 8 envs x 128 steps, 4 epochs, minibatch 256, Adam 2.5e-4 with linear decay, gamma 0.9,
+lambda 0.95, clip 0.2, entropy 0.01, value 0.5, grad-norm 0.5. Use the same step budget for every
+condition and at least 3 seeds (`--seed 495/496/497 --run-name <name>_s<seed>`) for claims.
 
-| Condition | Policy | Purpose |
-|---|---|---|
-| Random | Uniform random action over the seven Joypad actions | Non-learning reference point |
-| CNN-DQN | Three convolutional layers, dense head, seven Q-values | Visual RL baseline |
-| CNN-Transformer-DQN | Shared CNN frame encoder, learned frame positions, two causal attention blocks, seven Q-values | Test temporal self-attention |
+## Split
 
-The two learned Q-networks use the same observation frames, frame-skip, action set, replay buffer, DQN update rule, optimizer, loss, and training-step budget. Their trainable parameter counts are designed to be similar; the exact count is written to each run's `config.json` and `training_summary.json`.
-
-## Controlled settings
-
-Default settings are declared in `train.py`: `SuperMarioBros-v0`, four 84 x 84 grayscale frames, skip 4, 100,000 agent decisions, replay capacity 5,000, batch size 32, 2,000 warm-up decisions, train frequency 4, target update frequency 1,000 decisions, gamma 0.99, Adam at 0.00025, Huber loss, and reward clipping to [-1, 1] for the learning target. Episode returns and evaluation returns use the environment's unclipped rewards.
-
-Use at least three training seeds (recommended: 7, 17, 27). Evaluate each checkpoint greedily on the same held-out evaluation seeds (default: 1000 through 1009). Run the random baseline on those same evaluation seeds.
+Train 1-1, 1-2, 1-3 / validation 1-4 (checkpoint selection) / unseen test 2-1, 3-1, 4-1.
 
 ## Metrics
 
-Primary outcomes are mean episode return, mean maximum horizontal position, and flag completion rate. Also report episode length and variation across independent training runs. The TD loss is an optimization diagnostic only; it is not a score of gameplay quality.
-
-For the model-level comparison, calculate the mean of each metric within each training run, then report the mean and sample standard deviation across the run means. Keep per-episode rows so failures and unusually strong episodes remain visible.
-
-## Run matrix
-
-```powershell
-python evaluate.py --random-baseline --episodes 10 --seed 1000
-
-python train.py --architecture cnn --steps 100000 --seed 7 --run-name cnn_seed7
-python train.py --architecture cnn --steps 100000 --seed 17 --run-name cnn_seed17
-python train.py --architecture cnn --steps 100000 --seed 27 --run-name cnn_seed27
-
-python train.py --architecture transformer --steps 100000 --seed 7 --run-name transformer_seed7
-python train.py --architecture transformer --steps 100000 --seed 17 --run-name transformer_seed17
-python train.py --architecture transformer --steps 100000 --seed 27 --run-name transformer_seed27
-```
-
-Evaluate every `best_model.keras` checkpoint with `evaluate.py` and the same `--seed 1000`. If no best checkpoint was created because no ten-episode rolling window completed, evaluate `final_model.keras` and record that choice. Pass all evaluation `summary.json` files to `compare_results.py` for aggregate CSV tables and a plot.
-
-## Interpretation rules
-
-- Treat a short run as a pipeline smoke run, not evidence of learned skill.
-- If either architecture has not stabilized by 100,000 steps, increase the budget equally for both before drawing a conclusion.
-- Compare return and level progress together. A policy can collect small rewards without reaching the goal.
-- Report the exact completed steps, number of episodes, training seeds, evaluation seeds, and parameter counts.
-- If only one seed can be afforded, label the result preliminary and avoid claiming statistical superiority.
-- A useful extension is a CNN-LSTM or a longer temporal context; change one factor at a time.
+Completion rate (flag reached), mean max x (distance), mean return, and training speed (steps/s in
+`updates.csv`, and steps until the first flag in `episodes.csv`). Report the mean and spread across seeds.

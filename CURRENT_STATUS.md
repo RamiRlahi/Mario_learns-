@@ -1,5 +1,10 @@
-# Current Experiment Status
+# Current Status
 
-The training and evaluation pipeline runs, but the current 5,000-step pilots have not produced a useful Mario policy. On 10 fixed evaluation seeds, both the CNN-DQN and CNN-Transformer-DQN scored 172 mean return, reached mean x-position 296, and completed 0% of levels. The random baseline scored 650 ± 221 mean return and reached mean x-position 1,047.1, also with 0% completion.
+* The project now follows the proposal: PyTorch PPO actor-critic with a CNN encoder, a 16-frame causal
+  Transformer and an ICM curiosity module, plus random / DQN / SB3 PPO baselines, a level split, a Gradio
+  demo and a model-vision viewer (`watch.py`).
+* All scripts have been smoke-tested end to end on CPU (short runs only). No full-length training results yet.
+* `results/pilot_comparison/` holds the earlier TensorFlow DQN pilot (5,000 steps). That code has been
+  replaced, so those numbers are only a historical reference.
 
-These are single-training-seed pilot results, not a reliable architecture comparison. The learned policies repeat the same short behavior during evaluation. Next, investigate action collapse and training stability, then run longer experiments with multiple training seeds before drawing conclusions.
+Next: run the ablation grid in `EXPERIMENT_PLAN.md` on a GPU (Colab) and fill in the comparison table.

@@ -1,5 +1,11 @@
+# Core (PyTorch, from scratch). On Colab/CUDA install torch from https://pytorch.org first if needed.
+torch>=2.5
 gymnasium==1.4.0
 gym-super-mario-bros==9.1.0
-opencv-python==5.1.0.95
-tensorflow==2.22.0
+opencv-python>=4.10
+numpy
+pandas
 matplotlib>=3.10,<4.0
+# Baseline and demo from the proposal
+stable-baselines3>=2.4
+gradio>=5.0

@@ -234,6 +234,7 @@ class EpisodeStats(gym.Wrapper):
         info["raw_reward"] = reward
         if terminated or truncated:
             info["ep_return"] = self.ret
+            info["ep_level"] = self.level
             info["ep_max_x"] = self.max_x
             info["ep_flag"] = bool(info.get("flag_get", False))
             info["ep_len"] = self.length
@@ -253,6 +254,37 @@ class DeathPenalty(gym.Wrapper):
         obs, reward, terminated, truncated, info = self.env.step(action)
         if terminated and not info.get("flag_get", False):
             reward -= self.penalty
+        return obs, reward, terminated, truncated, info
+
+
+class SafeLanding(gym.Wrapper):
+    """Take back the points of a jump that ends in death, so falling into a pit earns nothing.
+
+    Points are paid in the air as usual. If Mario dies before touching the ground, everything earned since he left it
+    is subtracted, grown by 1/gamma per step, so the discounted value of the failed jump is exactly zero at take-off.
+    """
+
+    AIR = 0x001D  # RAM: 0 = on the ground, anything else = jumping, falling or on the flagpole
+
+    def __init__(self, env, gamma: float):
+        super().__init__(env)
+        self.gamma = gamma
+
+    def reset(self, **kwargs):
+        self.owed = 0.0
+        return self.env.reset(**kwargs)
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        info["taken_back"] = 0.0
+        self.owed /= self.gamma
+        if terminated and not info.get("flag_get", False):
+            info["taken_back"] = self.owed
+            reward -= self.owed
+        elif self.env.unwrapped.ram[self.AIR] == 0:
+            self.owed = 0.0
+        else:
+            self.owed += max(reward, 0.0)
         return obs, reward, terminated, truncated, info
 
 
@@ -276,6 +308,7 @@ def make_env(
     render_mode: str | None = None,
     reward: str = "d2",
     death_penalty: float = 0.0,
+    landing_gamma: float = 0.0,
     practice_prob: float = 0.0,
     practice_file: Path = PRACTICE_FILE,
 ) -> gym.Env:
@@ -294,6 +327,8 @@ def make_env(
     env = EpisodeStats(env, level)
     if death_penalty:
         env = DeathPenalty(env, death_penalty)
+    if landing_gamma:
+        env = SafeLanding(env, landing_gamma)
     env = ProcessFrame(env, crop_hud=crop_hud)
     env = FrameStack(env, history)
     if scale_reward:
@@ -301,9 +336,32 @@ def make_env(
     return env
 
 
+class LevelMix(gym.Env):
+    """Training on several levels: every new game is played on the level this worker has practised least so far."""
+
+    def __init__(self, levels: list[str], first: int = 0, **env_kwargs):
+        self.games = {level: make_env(level, **env_kwargs) for level in levels[first:] + levels[:first]}
+        self.steps = dict.fromkeys(self.games, 0)
+        self.env = next(iter(self.games.values()))
+        self.observation_space, self.action_space = self.env.observation_space, self.env.action_space
+
+    def reset(self, *, seed=None, options=None):
+        self.level = min(self.steps, key=self.steps.get)
+        self.env = self.games[self.level]
+        return self.env.reset(seed=seed, options=options)
+
+    def step(self, action):
+        self.steps[self.level] += 1
+        return self.env.step(action)
+
+    def close(self):
+        for env in self.games.values():
+            env.close()
+
+
 def make_vec_env(levels: list[str], num_envs: int, asynchronous: bool = True, **env_kwargs):
-    """Vectorized envs; worker i plays levels[i % len(levels)]. Auto-resets in the same step."""
-    fns = [functools.partial(make_env, levels[i % len(levels)], **env_kwargs) for i in range(num_envs)]
+    """Vectorized envs; every worker plays all levels, see LevelMix. Auto-resets in the same step."""
+    fns = [functools.partial(LevelMix, levels, i % len(levels), **env_kwargs) for i in range(num_envs)]
     vec_cls = gym.vector.AsyncVectorEnv if asynchronous and num_envs > 1 else gym.vector.SyncVectorEnv
     return vec_cls(fns, autoreset_mode=gym.vector.AutoresetMode.SAME_STEP)
 
@@ -316,6 +374,7 @@ def finished_episodes(infos: dict, dones: np.ndarray):
         if mask is not None and not mask[i]:
             continue
         yield int(i), {
+            "level": str(source["ep_level"][i]),
             "return": float(source["ep_return"][i]),
             "max_x": float(source["ep_max_x"][i]),
             "flag": bool(source["ep_flag"][i]),

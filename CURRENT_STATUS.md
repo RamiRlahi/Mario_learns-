@@ -7,7 +7,8 @@
 * `results/archive_tf_pilot/` holds the earlier TensorFlow DQN pilot (5,000 steps). That code has been
   replaced, so those numbers are only a historical reference.
 
-All models are evaluated on all 7 levels: final table in `README.md`, raw numbers in `results/`. Next: report, slides, demo.
+All models are evaluated on all 7 levels: final table in `README.md`, raw numbers in `results/`. Best model since 21 Dec:
+`runs/main_3levels` (section 8). Next: report, slides, demo.
 
 Dec 2026 alignment with the proposal / D2 notebook:
 * `envs.D2Reward` restores the D2 reward (gym-super-mario-bros 9.x changed it); it is on by default.
@@ -89,3 +90,22 @@ Dec 2026 alignment with the proposal / D2 notebook:
   seed, the learning rate (ours decays to 0, SB3 keeps it constant) or other details (value clipping, early stop on KL).
 * Evaluation: DQN now takes a random action 5% of the time, as at the end of its training. Before, it played the
   same game every time.
+
+8. Self-imitation of searched routes and training on more levels, 20-21 Dec
+* Tests on 1-3 only, 600k steps each, CNN + curiosity unless stated. 0 finishes for: no value clipping; no value
+  clipping + gamma 0.98 + death penalty, with and without practice starts; self-imitation of its own best games
+  (`--own-games`); the same with `--safe-landing` (points of a jump that ends in death are taken back).
+* Worked: self-imitation learning (Oh et al. 2018) on the routes of `explore_levels.py`, `--sil 0.1`. PPO is
+  unchanged; each minibatch also copies moves from the routes, but only where the route's discounted return is
+  higher than the critic's value, so the model copies what it cannot do yet and stops once it can. 1-3: 433 finishes
+  in training, 9 of 20 in the final test. The same with the Transformer: 0 of 20.
+* `routes.py` saves 4 complete routes (checked to reach the flag) for each of 11 training levels in `routes.json`.
+  1-4 and the unseen levels are refused, so no route of a test level is ever used.
+* `main_3levels`: 1-1, 1-2, 1-3, 3M steps. 100 games per level: 91% / 83% / 69%, average 81%. SB3 PPO baseline:
+  93% / 94% / 0%, average 62%. The difference (19 points) is about 4 times its 95% margin (+/- 4.9).
+* `many_11levels`: 11 levels, 5.5M steps; every worker plays the level it has played least (`envs.LevelMix`). It was
+  stopped once at update 1425 to free memory and resumed from its checkpoint. Unseen levels, 100 games: average
+  distance 944 against 746 for the baseline and 474 for random (95% interval of the gain over the baseline: 132 to
+  266). It is better on 3-1 and 4-1 (best game 3,410 on 4-1), worse on 2-1. No flag on any unseen level.
+* Fairness: the routes come from a search program, not a human, but the baseline gets no routes. One seed per model.
+* Snapshots of `main_3levels` every 25 updates were kept on the training PC to show its progress; they are not in git.

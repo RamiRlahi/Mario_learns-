@@ -1,0 +1,11 @@
+100 games per training level, final checkpoints (python evaluate.py --levels 1-1,1-2,1-3 --episodes 100)
+
+main_3levels
+1-1 flags 91 /100 mean x 3099 best 3161
+1-2 flags 83 /100 mean x 2868 best 3161
+1-3 flags 69 /100 mean x 2172 best 2425
+
+sb3_ppo_long (baseline)
+1-1 flags 93 /100 mean x 2989 best 3161
+1-2 flags 94 /100 mean x 3040 best 3161
+1-3 flags 0 /100 mean x 783 best 783

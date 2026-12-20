@@ -27,7 +27,7 @@ from evaluate import run_episodes, summarize
 
 RUNS = ["random", "dqn", "sb3_ppo", "sb3_ppo_long", "ppo_cnn", "ppo_cnn_icm", "ppo_transformer", "mariomind_v2",
         "ppo_transformer_g98", "ppo_transformer_g98_death", "mariomind_v2_practice", "ppo_cnn_icm_practice",
-        "ppo_cnn_icm_explore", "ppo_cnn_1-1"]
+        "ppo_cnn_icm_explore", "ppo_cnn_1-1", "main_3levels", "many_11levels"]
 
 
 def checkpoints(run):
@@ -36,7 +36,8 @@ def checkpoints(run):
     folder = Path("runs") / run
     if (folder / "model.zip").exists():
         return [str(folder / "model.zip")]
-    return [str(folder / "checkpoints" / f"{name}.pt") for name in ("best", "last")]
+    return [str(folder / "checkpoints" / f"{name}.pt") for name in ("best", "last")
+            if (folder / "checkpoints" / f"{name}.pt").exists()]
 
 
 def play(job):

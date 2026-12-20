@@ -58,7 +58,10 @@ def main():
                     "The overlay shows the input the network sees, its most influential units and its action "
                     "probabilities.")
         with gr.Row():
-            ckpt = gr.Dropdown(checkpoints(), value=checkpoints()[0], label="checkpoint")
+            main_model = "runs/main_3levels/checkpoints/last.pt"
+            found = checkpoints()
+            ckpt = gr.Dropdown(found, value=str(Path(main_model)) if Path(main_model).exists() else found[0],
+                               label="checkpoint")
             level = gr.Dropdown(ALL_LEVELS, value="1-1", label="level (2-1, 3-1, 4-1 are never seen in training)")
         with gr.Row():
             greedy = gr.Checkbox(False, label="greedy actions")

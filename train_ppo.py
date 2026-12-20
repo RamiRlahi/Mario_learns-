@@ -45,6 +45,10 @@ def parse_args():
     p.add_argument("--lam", type=float, default=0.95)
     p.add_argument("--clip", type=float, default=0.2)
     p.add_argument("--ent-coef", type=float, default=0.01)
+    p.add_argument("--sil", type=float, default=0.0, help="weight of self-imitation on the searched games (Oh et al. 2018)")
+    p.add_argument("--own-games", type=int, default=0, help="self-imitation on this many of its own best games, no searched games")
+    p.add_argument("--safe-landing", action="store_true", help="take back the points of a jump that ends in death")
+    p.add_argument("--no-value-clip", action="store_true")
     p.add_argument("--vf-coef", type=float, default=0.5)
     p.add_argument("--max-grad-norm", type=float, default=0.5)
     p.add_argument("--target-kl", type=float, default=0.05, help="stop the epoch loop early above this KL")
@@ -79,6 +83,31 @@ def compute_gae(rewards, values, next_values, terminated, episode_end, gamma, la
     return adv, adv + values
 
 
+def load_good_games(levels, history, gamma, device):
+    """Observations, actions and discounted returns of the games found by explore_levels.py."""
+    from envs import make_env
+    O, A, R = [], [], []
+    for level in dict.fromkeys(levels):
+        for start in json.loads(Path("routes.json").read_text())[level]:
+            env = make_env(level, history=history)
+            obs, _ = env.reset()
+            rewards = []
+            for a in start["actions"]:
+                O.append(obs); A.append(a)
+                obs, rew, term, trunc, _ = env.step(a)
+                rewards.append(rew)
+                if term or trunc:
+                    break
+            g, ret = 0.0, []
+            for rew in reversed(rewards):
+                g = rew + gamma * g
+                ret.append(g)
+            R += ret[::-1]
+            env.close()
+    return (torch.as_tensor(np.stack(O), device=device), torch.as_tensor(A, device=device),
+            torch.as_tensor(R, device=device, dtype=torch.float32))
+
+
 def main():
     args = parse_args()
     set_seed(args.seed)
@@ -92,7 +121,8 @@ def main():
 
     levels = levels_for(args.levels)
     envs = make_vec_env(levels, args.num_envs, asynchronous=not args.sync, history=history,
-                        death_penalty=args.death_penalty, practice_prob=args.practice_prob,
+                        death_penalty=args.death_penalty, landing_gamma=args.gamma if args.safe_landing else 0.0,
+                        practice_prob=args.practice_prob,
                         practice_file=args.practice_file)
     n_actions = len(ACTIONS)
     model = build_policy(args.arch, n_actions, history).to(device)
@@ -141,6 +171,9 @@ def main():
     if upd_file.tell() == 0:
         upd_log.writeheader()
     best_val, recent = -1.0, []
+    good = load_good_games(levels, history, args.gamma, device) if args.sil and not args.own_games else None
+    best_games, playing = [], [[] for _ in range(N)]  # own games: (max_x, step, obs, actions, returns)
+    sil_log = 0.0
     t0, step = time.time(), start_update * N * T
 
     for update in range(start_update, n_updates):
@@ -168,10 +201,25 @@ def main():
             if t > 0:
                 prev_end = buf_end[t - 1].bool()
                 buf_nextv[t - 1] = torch.where(prev_end, buf_nextv[t - 1], value)
+            if args.own_games:
+                for i in range(N):
+                    playing[i].append((obs_t[i], int(action[i]), float(reward[i])))
             for i, stats in finished_episodes(infos, done):
+                if args.own_games and (len(best_games) < args.own_games or stats["max_x"] >= best_games[-1][0]):
+                    g, ret = 0.0, []
+                    for *_, rew in reversed(playing[i]):
+                        g = rew + args.gamma * g
+                        ret.append(g)
+                    best_games.append((stats["max_x"], step + t * N + i, torch.stack([p[0] for p in playing[i]]),
+                                       torch.tensor([p[1] for p in playing[i]], device=device),
+                                       torch.tensor(ret[::-1], device=device)))
+                    best_games.sort(key=lambda b: b[:2], reverse=True)
+                    del best_games[args.own_games:]
+                    good = None
+                playing[i] = []
                 if not stats["practice"]:  # the printed averages are games from the real start only
                     recent.append(stats)
-                log.writerow({"step": step + t * N + i, "level": levels[i % len(levels)], **stats})
+                log.writerow({"step": step + t * N + i, **stats})
             obs_t = torch.as_tensor(next_obs, device=device)
         step += N * T
         with torch.no_grad():
@@ -195,9 +243,11 @@ def main():
         b_act, b_logp = buf_act.reshape(-1), buf_logp.reshape(-1)
         b_adv, b_ret, b_val = adv.reshape(-1), returns.reshape(-1), buf_val.reshape(-1)
         b_next = buf_next.reshape(T * N, *buf_next.shape[2:]) if icm is not None else None
+        if args.own_games and good is None and best_games:
+            good = tuple(torch.cat([b[k] for b in best_games]) for k in (2, 3, 4))
         model.train()
         stats = {"policy_loss": 0.0, "value_loss": 0.0, "entropy": 0.0, "approx_kl": 0.0, "clip_frac": 0.0}
-        n_mb = 0
+        n_mb, ev_list = 0, []
         for _ in range(args.epochs):
             kl_epoch = []
             for mb in torch.randperm(T * N, device=device).split(args.minibatch):
@@ -209,9 +259,18 @@ def main():
                 a = (a - a.mean()) / (a.std() + 1e-8)
                 pg = -torch.min(ratio * a, ratio.clamp(1 - args.clip, 1 + args.clip) * a).mean()
                 v_clipped = b_val[mb] + (value - b_val[mb]).clamp(-args.clip, args.clip)
-                vf = 0.5 * torch.max((value - b_ret[mb]) ** 2, (v_clipped - b_ret[mb]) ** 2).mean()
+                v_err = (value - b_ret[mb]) ** 2
+                vf = 0.5 * (v_err if args.no_value_clip else torch.max(v_err, (v_clipped - b_ret[mb]) ** 2)).mean()
+                ev_list.append(float(1 - (b_ret[mb] - value.detach()).var() / (b_ret[mb].var() + 1e-8)))
                 ent = dist.entropy().mean()
                 loss = pg + args.vf_coef * vf - args.ent_coef * ent
+                if good is not None:  # copy a searched move only where it earned more than the critic expects
+                    k = torch.randint(len(good[1]), (args.minibatch,), device=device)
+                    g_logits, g_value = model(good[0][k])
+                    gain = (good[2][k] - g_value).clamp(min=0)
+                    g_logp = torch.distributions.Categorical(logits=g_logits).log_prob(good[1][k])
+                    loss = loss + args.sil * (-(g_logp * gain.detach()).mean() + 0.01 * 0.5 * (gain ** 2).mean())
+                    sil_log = float((gain > 0).float().mean())
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
                 nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
@@ -261,8 +320,12 @@ def main():
                   f"return {np.mean([r['return'] for r in last]):.0f} max_x {np.mean([r['max_x'] for r in last]):.0f} "
                   f"flags {sum(r['flag'] for r in last)}/{len(last)} ent {row['entropy']:.2f} "
                   f"kl {row['approx_kl']:.3f}" + (f" r_int {intrinsic_mean:.3f}" if icm else "")
-                  + (f" val_x {row['val_max_x']:.0f}" if "val_max_x" in row else ""), flush=True)
-            recent = recent[-200:]
+                  + (f" val_x {row['val_max_x']:.0f}" if "val_max_x" in row else "") + (f" own {len(best_games)} worst {best_games[-1][0]:.0f} best {best_games[0][0]:.0f}" if best_games else "") + f" sil {sil_log:.2f} ev {np.mean(ev_list):.2f} ret {float(b_ret.mean()):.1f} val {float(b_val.mean()):.1f}", flush=True)
+            if (update + 1) % 25 == 0:
+                seen = recent[-400:]
+                print("   per level:", "  ".join(f"{l} {sum(r['flag'] for r in g)}/{len(g)} x{np.mean([r['max_x'] for r in g]):.0f}"
+                      for l in levels if (g := [r for r in seen if r["level"] == l])), flush=True)
+            recent = recent[-400:]
 
     envs.close()
     log_file.close()

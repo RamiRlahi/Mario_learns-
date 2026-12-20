@@ -1,0 +1,63 @@
+{
+  "agent": "random",
+  "checkpoint": "random",
+  "greedy": false,
+  "train": {
+    "episodes": 60,
+    "completion_rate": 0.0,
+    "mean_max_x": 488.71666666666664,
+    "std_max_x": 275.10022971435137,
+    "mean_return": 405.75
+  },
+  "val": {
+    "episodes": 20,
+    "completion_rate": 0.0,
+    "mean_max_x": 311.6,
+    "std_max_x": 141.4936040957329,
+    "mean_return": 244.4
+  },
+  "test": {
+    "episodes": 60,
+    "completion_rate": 0.0,
+    "mean_max_x": 566.7333333333333,
+    "std_max_x": 357.79010917327247,
+    "mean_return": 479.8666666666667
+  },
+  "all": {
+    "episodes": 140,
+    "completion_rate": 0.0,
+    "mean_max_x": 496.85,
+    "std_max_x": 311.739174975308,
+    "mean_return": 414.4642857142857
+  },
+  "per_level": {
+    "1-1": {
+      "completion_rate": 0.0,
+      "mean_max_x": 622.1
+    },
+    "1-2": {
+      "completion_rate": 0.0,
+      "mean_max_x": 478.25
+    },
+    "1-3": {
+      "completion_rate": 0.0,
+      "mean_max_x": 365.8
+    },
+    "1-4": {
+      "completion_rate": 0.0,
+      "mean_max_x": 311.6
+    },
+    "2-1": {
+      "completion_rate": 0.0,
+      "mean_max_x": 466.6
+    },
+    "3-1": {
+      "completion_rate": 0.0,
+      "mean_max_x": 480.9
+    },
+    "4-1": {
+      "completion_rate": 0.0,
+      "mean_max_x": 752.7
+    }
+  }
+}

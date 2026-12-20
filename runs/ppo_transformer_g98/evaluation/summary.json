@@ -1,0 +1,63 @@
+{
+  "agent": "ppo_transformer_g98",
+  "checkpoint": "runs\\ppo_transformer_g98\\checkpoints\\best.pt",
+  "greedy": false,
+  "train": {
+    "episodes": 60,
+    "completion_rate": 0.0,
+    "mean_max_x": 937.6,
+    "std_max_x": 479.2967487197606,
+    "mean_return": 859.4833333333333
+  },
+  "val": {
+    "episodes": 20,
+    "completion_rate": 0.0,
+    "mean_max_x": 386.2,
+    "std_max_x": 204.90475836348944,
+    "mean_return": 319.15
+  },
+  "test": {
+    "episodes": 60,
+    "completion_rate": 0.0,
+    "mean_max_x": 624.0166666666667,
+    "std_max_x": 320.7947678120009,
+    "mean_return": 550.3333333333334
+  },
+  "all": {
+    "episodes": 140,
+    "completion_rate": 0.0,
+    "mean_max_x": 724.4357142857143,
+    "std_max_x": 434.38993691833883,
+    "mean_return": 649.8
+  },
+  "per_level": {
+    "1-1": {
+      "completion_rate": 0.0,
+      "mean_max_x": 1192.05
+    },
+    "1-2": {
+      "completion_rate": 0.0,
+      "mean_max_x": 875.0
+    },
+    "1-3": {
+      "completion_rate": 0.0,
+      "mean_max_x": 745.75
+    },
+    "1-4": {
+      "completion_rate": 0.0,
+      "mean_max_x": 386.2
+    },
+    "2-1": {
+      "completion_rate": 0.0,
+      "mean_max_x": 563.85
+    },
+    "3-1": {
+      "completion_rate": 0.0,
+      "mean_max_x": 538.55
+    },
+    "4-1": {
+      "completion_rate": 0.0,
+      "mean_max_x": 769.65
+    }
+  }
+}

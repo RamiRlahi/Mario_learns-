@@ -8,7 +8,9 @@ episode -> truncate when stuck -> crop HUD -> grayscale -> 84x84 -> stack the la
 from __future__ import annotations
 
 import functools
+import json
 from collections import deque
+from pathlib import Path
 
 import cv2
 import gymnasium as gym
@@ -24,6 +26,7 @@ ACTIONS = SIMPLE_MOVEMENT
 ACTION_NAMES = ["+".join(buttons) for buttons in ACTIONS]
 HUD_ROWS = 32  # score / coins / world / timer rows carry no control information
 REWARD_SCALE = 1 / 15
+PRACTICE_FILE = Path(__file__).resolve().parent / "practice_starts.json"  # from make_practice_starts.py
 
 
 def levels_for(spec: str) -> list[str]:
@@ -63,6 +66,44 @@ class D2Reward(gym.Wrapper):
         death = -25 if (info.get("is_dying") or info.get("is_dead")) else 0
         info["env_reward"] = env_reward
         return obs, float(np.clip(dx + dt + death, -15, 15)), terminated, truncated, info
+
+
+class PracticeStart(gym.Wrapper):
+    """Training only: with probability `prob`, start the episode somewhere further into the level.
+
+    `file` holds recorded button presses: up to the hard spots (`practice_starts.json`) or through the whole level
+    (`explored_starts.json`, see explore_levels.py). The emulator is deterministic, so they
+    are replayed once here and the states inside each window are saved; a practice reset just loads one of them.
+    Must sit right on top of JoypadSpace, so every wrapper above sees a normal reset at the new position.
+    """
+
+    def __init__(self, env, level: str, prob: float, skip: int = 4, file: Path = PRACTICE_FILE):
+        super().__init__(env)
+        self.prob, self.practice, self.spots = prob, False, {}
+        for start in json.loads(Path(file).read_text()).get(level, []):
+            env.reset()
+            states = self.spots.setdefault(start["spot"], [])
+            for n, action in enumerate(start["actions"], 1):
+                for _ in range(skip):
+                    env.step(action)
+                if n >= start["first"]:
+                    states.append(env.unwrapped.dump_state())
+
+    def reset(self, **kwargs):
+        obs, info = self.env.reset(**kwargs)
+        self.practice = bool(self.spots) and self.np_random.random() < self.prob
+        if self.practice:
+            states = list(self.spots.values())[self.np_random.integers(len(self.spots))]
+            game = self.env.unwrapped
+            game.load_state(states[self.np_random.integers(len(states))])
+            game._did_reset()  # the library's own bookkeeping (last time, last x) for the new position
+            obs, info = game.screen, game._get_info()
+        return obs, info
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        info["practice"] = self.practice
+        return obs, reward, terminated, truncated, info
 
 
 class MaxAndSkip(gym.Wrapper):
@@ -196,6 +237,22 @@ class EpisodeStats(gym.Wrapper):
             info["ep_max_x"] = self.max_x
             info["ep_flag"] = bool(info.get("flag_get", False))
             info["ep_len"] = self.length
+            info["ep_practice"] = bool(info.get("practice", False))
+        return obs, reward, terminated, truncated, info
+
+
+class DeathPenalty(gym.Wrapper):
+    """Subtract `penalty` (raw reward units) when Mario dies. Sits outside EpisodeStats, so logged returns
+    stay comparable between runs with and without it."""
+
+    def __init__(self, env, penalty: float):
+        super().__init__(env)
+        self.penalty = penalty
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        if terminated and not info.get("flag_get", False):
+            reward -= self.penalty
         return obs, reward, terminated, truncated, info
 
 
@@ -218,10 +275,15 @@ def make_env(
     scale_reward: bool = True,
     render_mode: str | None = None,
     reward: str = "d2",
+    death_penalty: float = 0.0,
+    practice_prob: float = 0.0,
+    practice_file: Path = PRACTICE_FILE,
 ) -> gym.Env:
     """reward="d2" (default) uses the D2 / proposal reward; reward="env" keeps the library's reward."""
     env = gym.make(f"SuperMarioBros-{level}-v0", render_mode=render_mode)
     env = JoypadSpace(env, ACTIONS)
+    if practice_prob:
+        env = PracticeStart(env, level, practice_prob, skip, practice_file)
     if reward == "d2":
         env = D2Reward(env)
     elif reward != "env":
@@ -230,6 +292,8 @@ def make_env(
     env = EpisodicLife(env)
     env = NoProgressTimeout(env, patience, max_steps)
     env = EpisodeStats(env, level)
+    if death_penalty:
+        env = DeathPenalty(env, death_penalty)
     env = ProcessFrame(env, crop_hud=crop_hud)
     env = FrameStack(env, history)
     if scale_reward:
@@ -256,6 +320,7 @@ def finished_episodes(infos: dict, dones: np.ndarray):
             "max_x": float(source["ep_max_x"][i]),
             "flag": bool(source["ep_flag"][i]),
             "length": int(source["ep_len"][i]),
+            "practice": bool(source["ep_practice"][i]),
         }
 
 

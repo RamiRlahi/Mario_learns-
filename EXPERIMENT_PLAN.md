@@ -18,10 +18,12 @@
 | PPO CNN, World 1-1 only (objective 1: complete 1-1) | `python train_ppo.py --arch cnn --levels 1-1 --run-name ppo_cnn_1-1` |
 | PPO CNN + ICM | `python train_ppo.py --arch cnn --icm --run-name ppo_cnn_icm` |
 | PPO Transformer | `python train_ppo.py --arch transformer --run-name ppo_transformer` |
-| MarioMind (Transformer + ICM) | `python train_ppo.py --arch transformer --icm --run-name mariomind` |
+| MarioMind (Transformer + ICM) | `python train_ppo.py --arch transformer --icm --run-name mariomind_v2` |
+| Side test: longer horizon | `python train_ppo.py --arch transformer --gamma 0.98 --run-name ppo_transformer_g98` |
+| Side test: longer horizon + death penalty | `python train_ppo.py --arch transformer --gamma 0.98 --death-penalty 75 --run-name ppo_transformer_g98_death` |
 
 All PPO runs share: 8 envs x 128 steps, 4 epochs, minibatch 256, Adam 2.5e-4 with linear decay, gamma 0.9,
-lambda 0.95, clip 0.2, entropy 0.01, value 0.5, grad-norm 0.5. Every condition uses the same budget,
+lambda 0.95, clip 0.2, entropy 0.01, value 0.5, grad-norm 0.5 (the side tests change only the options shown). Every condition uses the same budget,
 3M agent steps (the default of `train_ppo.py`, `train_dqn.py` and `train_sb3.py`), and at least 3 seeds (`--seed 495/496/497 --run-name <name>_s<seed>`) for claims.
 
 ## Split

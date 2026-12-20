@@ -61,6 +61,8 @@ class Agent:
             return int(action)
         out = self.model(self._tensor(obs))
         logits = out if self.algo == "dqn" else out[0]
+        if self.algo == "dqn" and not greedy and self.rng.random() < 0.05:  # same epsilon as at the end of training;
+            return int(self.rng.integers(N_ACTIONS))                         # without it every game is identical
         if greedy or self.algo == "dqn":
             return int(logits.argmax(-1))
         return int(torch.distributions.Categorical(logits=logits).sample())

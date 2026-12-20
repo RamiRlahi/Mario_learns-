@@ -18,7 +18,7 @@ import torch
 import torch.nn as nn
 
 from agents import Agent, save_checkpoint
-from envs import ACTIONS, final_observations, finished_episodes, levels_for, make_vec_env
+from envs import ACTIONS, PRACTICE_FILE, final_observations, finished_episodes, levels_for, make_vec_env
 from evaluate import run_episodes
 from networks import ICM, build_policy, count_parameters, pick_device, set_seed
 
@@ -37,6 +37,11 @@ def parse_args():
     p.add_argument("--minibatch", type=int, default=256)
     p.add_argument("--lr", type=float, default=2.5e-4)
     p.add_argument("--gamma", type=float, default=0.9)
+    p.add_argument("--death-penalty", type=float, default=0.0, help="extra raw reward lost on death (D2 reward: 15)")
+    p.add_argument("--practice-prob", type=float, default=0.0,
+                   help="share of training games that start further into the level (see --practice-file)")
+    p.add_argument("--practice-file", type=Path, default=PRACTICE_FILE,
+                   help="practice_starts.json (before hard spots) or explored_starts.json (whole level)")
     p.add_argument("--lam", type=float, default=0.95)
     p.add_argument("--clip", type=float, default=0.2)
     p.add_argument("--ent-coef", type=float, default=0.01)
@@ -86,7 +91,9 @@ def main():
     torch.backends.cudnn.allow_tf32 = torch.backends.cuda.matmul.allow_tf32 = True  # faster on RTX GPUs
 
     levels = levels_for(args.levels)
-    envs = make_vec_env(levels, args.num_envs, asynchronous=not args.sync, history=history)
+    envs = make_vec_env(levels, args.num_envs, asynchronous=not args.sync, history=history,
+                        death_penalty=args.death_penalty, practice_prob=args.practice_prob,
+                        practice_file=args.practice_file)
     n_actions = len(ACTIONS)
     model = build_policy(args.arch, n_actions, history).to(device)
     fused = device.type == "cuda"
@@ -104,6 +111,7 @@ def main():
         start_update = ckpt.get("update", 0)
 
     config = {**vars(args), "history": history, "levels": levels, "resume": str(args.resume or ""),
+              "practice_file": args.practice_file.name if args.practice_prob else "",
               "parameters": count_parameters(model), "device": str(device)}
     (run_dir / "config.json").write_text(json.dumps(config, indent=2))
     print(f"{run_name}: {args.arch} history={history} icm={args.icm} params={config['parameters']:,} "
@@ -121,7 +129,8 @@ def main():
     obs, _ = envs.reset(seed=args.seed)
     obs_t = torch.as_tensor(obs, device=device)
     log_file = open(run_dir / "episodes.csv", "a", newline="")
-    log = csv.DictWriter(log_file, ["step", "level", "return", "max_x", "flag", "length"])
+    log = csv.DictWriter(log_file, ["step", "level", "return", "max_x", "flag", "length"]
+                         + (["practice"] if args.practice_prob else []), extrasaction="ignore")
     if log_file.tell() == 0:
         log.writeheader()
     upd_file = open(run_dir / "updates.csv", "a", newline="")
@@ -160,7 +169,8 @@ def main():
                 prev_end = buf_end[t - 1].bool()
                 buf_nextv[t - 1] = torch.where(prev_end, buf_nextv[t - 1], value)
             for i, stats in finished_episodes(infos, done):
-                recent.append(stats)
+                if not stats["practice"]:  # the printed averages are games from the real start only
+                    recent.append(stats)
                 log.writerow({"step": step + t * N + i, "level": levels[i % len(levels)], **stats})
             obs_t = torch.as_tensor(next_obs, device=device)
         step += N * T

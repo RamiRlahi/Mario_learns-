@@ -1,0 +1,23 @@
+{
+  "levels": [
+    "1-1",
+    "1-2",
+    "1-3"
+  ],
+  "steps": 3000000,
+  "buffer": 50000,
+  "batch": 32,
+  "warmup": 10000,
+  "train_every": 4,
+  "target_every": 10000,
+  "lr": 0.0001,
+  "gamma": 0.9,
+  "eps_final": 0.05,
+  "eps_fraction": 0.3,
+  "val_every": 50000,
+  "seed": 495,
+  "device": "auto",
+  "run_name": "dqn",
+  "parameters": 1687719,
+  "history": 4
+}

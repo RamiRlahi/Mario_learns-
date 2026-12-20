@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import time
 from pathlib import Path
 
@@ -21,6 +22,8 @@ from agents import Agent, save_checkpoint
 from envs import ACTIONS, final_observations, finished_episodes, levels_for, make_vec_env
 from evaluate import run_episodes
 from networks import ICM, build_policy, count_parameters, pick_device, set_seed
+
+CHECK = bool(os.environ.get("MARIO_CHECK"))  # debug: verify the frame bank against real observations
 
 
 def parse_args():
@@ -51,6 +54,7 @@ def parse_args():
     p.add_argument("--save-every", type=int, default=25, help="updates between checkpoints")
     p.add_argument("--seed", type=int, default=495)
     p.add_argument("--device", default="auto")
+    p.add_argument("--threads", type=int, default=0, help="torch CPU threads (0 = torch default)")
     p.add_argument("--sync", action="store_true", help="run envs in-process (debugging)")
     p.add_argument("--run-name", default=None)
     p.add_argument("--resume", type=Path, default=None, help="checkpoint to continue from")
@@ -74,10 +78,24 @@ def compute_gae(rewards, values, next_values, terminated, episode_end, gamma, la
     return adv, adv + values
 
 
+def minibatches(T, N, size, by_env, device):
+    """Yield (flat sample indices, env ids). Sequence models take whole env rollouts per minibatch."""
+    if not by_env:
+        for mb in torch.randperm(T * N, device=device).split(size):
+            yield mb, None
+        return
+    per = max(1, size // T)
+    for env_ids in torch.randperm(N, device=device).split(per):
+        flat = (torch.arange(T, device=device)[:, None] * N + env_ids[None, :]).reshape(-1)
+        yield flat, env_ids
+
+
 def main():
     args = parse_args()
     set_seed(args.seed)
     device = pick_device(args.device)
+    if args.threads:
+        torch.set_num_threads(args.threads)
     history = args.history or (16 if args.arch == "transformer" else 4)
     run_name = args.run_name or f"ppo_{args.arch}{'_icm' if args.icm else ''}_s{args.seed}"
     run_dir = Path("runs") / run_name
@@ -109,7 +127,18 @@ def main():
 
     N, T = args.num_envs, args.rollout
     obs_shape = envs.single_observation_space.shape
-    buf_obs = torch.zeros((T, N, *obs_shape), dtype=torch.uint8, device=device)
+    # The Transformer sees 16 frames, but consecutive observations share 15 of them. Instead of storing
+    # (and re-encoding) 16 frames per step, keep each env's frames once in a "frame bank" plus, per step,
+    # the 16 bank indices that make up its observation. Each frame then goes through the CNN once per
+    # rollout and once per minibatch, instead of 16 times. Same model and same math, ~10x less CNN work.
+    seq = args.arch == "transformer"
+    H = obs_shape[0]
+    if seq:
+        bank = torch.zeros((N, T + H, *obs_shape[1:]), dtype=torch.uint8, device=device)
+        bank_idx = torch.zeros((T, N, H), dtype=torch.long, device=device)
+        buf_obs = torch.zeros((T, N, 4, *obs_shape[1:]), dtype=torch.uint8, device=device)  # for ICM
+    else:
+        buf_obs = torch.zeros((T, N, *obs_shape), dtype=torch.uint8, device=device)
     buf_next = torch.zeros((T, N, 4, *obs_shape[1:]), dtype=torch.uint8, device=device) if icm else None
     buf_act = torch.zeros((T, N), dtype=torch.long, device=device)
     buf_logp, buf_val, buf_rew, buf_nextv, buf_term, buf_end = (
@@ -136,15 +165,27 @@ def main():
         for g in opt.param_groups:
             g["lr"] = lr_now
         model.eval()
+        if seq:
+            bank[:, :H] = obs_t
+            cur_idx = torch.arange(H, device=device).repeat(N, 1)
+            with torch.no_grad():
+                tokens = model.encode_frames(obs_t)
         for t in range(T):
             with torch.no_grad():
-                logits, value = model(obs_t)
+                if seq:
+                    bank_idx[t] = cur_idx
+                    if CHECK:
+                        assert torch.equal(bank[torch.arange(N, device=device)[:, None], cur_idx], obs_t)
+                    logits, value = model.forward_tokens(tokens)
+                else:
+                    logits, value = model(obs_t)
                 dist = torch.distributions.Categorical(logits=logits)
                 action = dist.sample()
             next_obs, reward, terminated, truncated, infos = envs.step(action.cpu().numpy())
             done = np.logical_or(terminated, truncated)
             true_next = final_observations(infos, next_obs, done)
-            buf_obs[t], buf_act[t], buf_logp[t], buf_val[t] = obs_t, action, dist.log_prob(action), value
+            buf_obs[t] = obs_t[:, -4:] if seq else obs_t
+            buf_act[t], buf_logp[t], buf_val[t] = action, dist.log_prob(action), value
             buf_rew[t] = torch.as_tensor(reward, device=device, dtype=torch.float32)
             buf_term[t] = torch.as_tensor(terminated, device=device, dtype=torch.float32)
             buf_end[t] = torch.as_tensor(done, device=device, dtype=torch.float32)
@@ -152,7 +193,10 @@ def main():
             if icm is not None:
                 buf_next[t] = true_next_t[:, -4:]
             with torch.no_grad():  # V(s_{t+1}); only differs from next rollout value when an episode ended
-                buf_nextv[t] = model(true_next_t)[1] if done.any() else 0.0
+                buf_nextv[t] = 0.0
+                if done.any():
+                    d = torch.as_tensor(done, device=device)
+                    buf_nextv[t, d] = model(true_next_t[d])[1]
             if t > 0:
                 prev_end = buf_end[t - 1].bool()
                 buf_nextv[t - 1] = torch.where(prev_end, buf_nextv[t - 1], value)
@@ -160,16 +204,28 @@ def main():
                 recent.append(stats)
                 log.writerow({"step": step + t * N + i, "level": levels[i % len(levels)], **stats})
             obs_t = torch.as_tensor(next_obs, device=device)
+            if seq:
+                ptr = H + t
+                d = torch.as_tensor(done, device=device)
+                bank[:, ptr] = obs_t[:, -1]
+                with torch.no_grad():
+                    new_tok = model.encode_frames(obs_t[:, -1])
+                # after an auto-reset the stack is the reset frame repeated
+                cur_idx = torch.where(d[:, None], torch.full_like(cur_idx, ptr),
+                                      torch.cat([cur_idx[:, 1:], torch.full_like(cur_idx[:, :1], ptr)], 1))
+                tokens = torch.where(d[:, None, None], new_tok[:, None].expand_as(tokens),
+                                     torch.cat([tokens[:, 1:], new_tok[:, None]], 1))
         step += N * T
         with torch.no_grad():
-            last_v = model(obs_t)[1]
+            last_v = (model.forward_tokens(tokens) if seq else model(obs_t))[1]
             buf_nextv[T - 1] = torch.where(buf_end[T - 1].bool(), buf_nextv[T - 1], last_v)
 
         rewards = buf_rew
         intrinsic_mean = icm_inv = icm_fwd = 0.0
         if icm is not None:
             with torch.no_grad():
-                flat_o, flat_n = buf_obs.reshape(T * N, *obs_shape), buf_next.reshape(T * N, *buf_next.shape[2:])
+                flat_o = buf_obs.reshape(T * N, *buf_obs.shape[2:])
+                flat_n = buf_next.reshape(T * N, *buf_next.shape[2:])
                 r_int = torch.cat([icm(flat_o[i:i + 1024], flat_n[i:i + 1024], buf_act.reshape(-1)[i:i + 1024])[0]
                                    for i in range(0, T * N, 1024)]).reshape(T, N)
             r_int = (args.icm_eta * r_int).clamp(max=1.0)
@@ -177,7 +233,7 @@ def main():
             rewards = buf_rew + r_int
         adv, returns = compute_gae(rewards, buf_val, buf_nextv, buf_term, buf_end, args.gamma, args.lam)
 
-        b_obs = buf_obs.reshape(T * N, *obs_shape)
+        b_obs = buf_obs.reshape(T * N, *buf_obs.shape[2:])
         b_act, b_logp = buf_act.reshape(-1), buf_logp.reshape(-1)
         b_adv, b_ret, b_val = adv.reshape(-1), returns.reshape(-1), buf_val.reshape(-1)
         b_next = buf_next.reshape(T * N, *buf_next.shape[2:]) if icm is not None else None
@@ -186,8 +242,14 @@ def main():
         n_mb = 0
         for _ in range(args.epochs):
             kl_epoch = []
-            for mb in torch.randperm(T * N, device=device).split(args.minibatch):
-                logits, value = model(b_obs[mb])
+            for mb, env_ids in minibatches(T, N, args.minibatch, seq, device):
+                if seq:  # encode each env's frames once, then gather the 16-frame windows
+                    tok = model.encode_frames(bank[env_ids])                       # (e, T+H, d)
+                    win = bank_idx[:, env_ids]                                     # (T, e, H)
+                    tok = tok[torch.arange(len(env_ids), device=device)[None, :, None], win]
+                    logits, value = model.forward_tokens(tok.reshape(-1, H, tok.shape[-1]))
+                else:
+                    logits, value = model(b_obs[mb])
                 dist = torch.distributions.Categorical(logits=logits)
                 logp = dist.log_prob(b_act[mb])
                 ratio = (logp - b_logp[mb]).exp()
@@ -208,7 +270,7 @@ def main():
                     icm_loss.backward()
                     nn.utils.clip_grad_norm_(icm.parameters(), args.max_grad_norm)
                     icm_opt.step()
-                    icm_inv, icm_fwd = float(inv), float(fwd)
+                    icm_inv, icm_fwd = float(inv.detach()), float(fwd.detach())
                 with torch.no_grad():
                     kl = float(((ratio - 1) - (logp - b_logp[mb])).mean())
                     kl_epoch.append(kl)
@@ -231,8 +293,9 @@ def main():
                                seed=10_000, history=history)
             row["val_max_x"] = float(np.mean([r["max_x"] for r in val]))
             row["val_flag"] = float(np.mean([r["flag"] for r in val]))
-            if row["val_max_x"] > best_val:
-                best_val = row["val_max_x"]
+            score = 10_000 * row["val_flag"] + row["val_max_x"]  # finishing the level beats distance
+            if score > best_val:
+                best_val = score
                 save_checkpoint(run_dir / "checkpoints" / "best.pt", "ppo", model, config, step, icm, ckpt_extra)
         upd_log.writerow(row)
         upd_file.flush()

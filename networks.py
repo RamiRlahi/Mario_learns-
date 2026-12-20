@@ -99,9 +99,17 @@ class TransformerActorCritic(nn.Module):
         mask = torch.triu(torch.ones(history, history, dtype=torch.bool), diagonal=1)
         self.register_buffer("causal_mask", mask, persistent=False)
 
+    def encode_frames(self, frames):
+        """(..., H, W) uint8 frames -> (..., d_model) tokens. Lets callers encode each frame only once."""
+        lead, (h, w) = frames.shape[:-2], frames.shape[-2:]
+        tokens = self.frame_encoder(frames.reshape(-1, 1, h, w).float() / 255.0)
+        return tokens.reshape(*lead, -1)
+
     def forward(self, obs, return_details: bool = False):
-        b, t, h, w = obs.shape
-        tokens = self.frame_encoder(obs.reshape(b * t, 1, h, w).float() / 255.0).reshape(b, t, -1)
+        return self.forward_tokens(self.encode_frames(obs), return_details)
+
+    def forward_tokens(self, tokens, return_details: bool = False):
+        t = tokens.shape[1]
         x = tokens + self.position[:, -t:]
         attention = []
         for block in self.blocks:

@@ -1,6 +1,6 @@
 """DQN baseline (PyTorch, Double DQN, uint8 replay) on the same environment pipeline.
 
-  python train_dqn.py --steps 1000000 --run-name dqn
+  python train_dqn.py --steps 3000000 --run-name dqn
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ class Replay:
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--levels", default="train")
-    p.add_argument("--steps", type=int, default=1_000_000)
+    p.add_argument("--steps", type=int, default=3_000_000)
     p.add_argument("--buffer", type=int, default=50_000)
     p.add_argument("--batch", type=int, default=32)
     p.add_argument("--warmup", type=int, default=10_000)

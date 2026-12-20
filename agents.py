@@ -106,7 +106,7 @@ class Agent:
             return None
         r, _, _ = self.icm(self._tensor(obs), self._tensor(next_obs),
                            torch.tensor([action], device=self.device))
-        eta = float(self.config.get("icm_eta", 0.01))
+        eta = float(self.config.get("icm_eta", 0.05))
         return min(1.0, eta * float(r[0]))  # same scaling/clamp as the training bonus
 
 
@@ -129,7 +129,7 @@ def load_agent(path: str | Path | None, device: str = "auto") -> Agent:
     model.load_state_dict(ckpt["state_dict"])
     model.to(dev).eval()
     icm = None
-    if ckpt.get("icm_state_dict"):
+    if "error_scale" in (ckpt.get("icm_state_dict") or {}):  # older ICM checkpoints have a diverged, unusable bonus
         icm = ICM(ckpt["n_actions"]).to(dev).eval()
         icm.load_state_dict(ckpt["icm_state_dict"])
     name = f"{ckpt['algo']}-{ckpt['arch']}" + ("+icm" if icm is not None else "")

@@ -1,6 +1,20 @@
 .venv/
 __pycache__/
 *.py[cod]
-runs/
 tmp/
+# Training runs: keep trained models + logs in git (so another PC needs no retraining),
+# ignore bulky or temporary files (TensorBoard, SB3 monitors, videos, *.tmp).
+runs/**
+!runs/*/
+!runs/*/config.json
+!runs/*/episodes.csv
+!runs/*/updates.csv
+!runs/*/training_summary.json
+!runs/*/model.zip
+!runs/*/checkpoints/
+!runs/*/checkpoints/best.pt
+!runs/*/checkpoints/last.pt
+!runs/*/evaluation/
+!runs/*/evaluation/*.csv
+!runs/*/evaluation/*.json
 *.log

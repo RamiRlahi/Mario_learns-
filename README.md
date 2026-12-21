@@ -221,6 +221,10 @@ python plot_results.py runs/mariomind_v2 runs/ppo_cnn
 
 `plot_results.py` also prints the agent step of the first flag in training for each run (training speed).
 
+`python plot_evolution.py` draws `docs/evolution.png`, the flag rate of the best model and the SB3 baseline during
+training. With `--snapshots <folder of checkpoints saved during training>` it also makes `docs/evolution_1-3.mp4`, one
+game of 1-3 played by four of those checkpoints side by side (the snapshots are not in git).
+
 The test levels are never used for training or checkpoint selection, so the `test` row measures generalization.
 
 ## See how the model sees the game
@@ -257,6 +261,7 @@ before training. The same view runs in the browser with `python app.py` (it open
 | `explore_levels.py`, `explored_starts.json` | random search for full paths on the training levels (Go-Explore, step 1) |
 | `routes.py`, `routes.json` | 4 complete routes (flag included) per training level, used by `--sil`; refuses 1-4 and the unseen levels |
 | `evaluate.py`, `compare_results.py`, `plot_results.py` | metrics, tables, curves |
+| `plot_evolution.py`, `docs/evolution.png`, `docs/evolution_1-3.mp4` | how the best model improved during training |
 | `vision.py`, `watch.py`, `app.py` | model-vision renderer, desktop viewer, Gradio demo |
 | `notebooks/MarioMind_D2_Dataset_Preprocessing.ipynb` | Deliverable 2: dataset, preprocessing, EDA, first baselines |
 | `results/archive_tf_pilot/` | old TensorFlow DQN pilot (5,000 steps), kept for history only |

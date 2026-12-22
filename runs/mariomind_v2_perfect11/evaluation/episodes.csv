@@ -1,0 +1,7 @@
+agent,level,split,episode,return,max_x,flag,length,stuck,steps_per_sec
+ppo-transformer+icm,1-1,train,0,3062.0,3161,True,296,False,13.8
+ppo-transformer+icm,1-1,train,1,3061.0,3161,True,274,False,14.7
+ppo-transformer+icm,1-1,train,2,3068.0,3161,True,268,False,13.8
+ppo-transformer+icm,1-1,train,3,3066.0,3161,True,279,False,16.0
+ppo-transformer+icm,1-1,train,4,3062.0,3161,True,270,False,14.7
+ppo-transformer+icm,1-1,train,5,3068.0,3161,True,268,False,16.5

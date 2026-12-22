@@ -37,6 +37,7 @@ class Agent:
     def __init__(self, name: str, algo: str, model=None, icm=None, history: int = 4, device="cpu", config=None):
         self.name, self.algo, self.model, self.icm = name, algo, model, icm
         self.history, self.device, self.config = history, torch.device(device), config or {}
+        self.obs = self.config.get("obs", "pixels")  # input view the model was trained on
         self.rng = np.random.default_rng()
 
     @property

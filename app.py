@@ -26,7 +26,7 @@ def checkpoints():
 
 def play(checkpoint, level, greedy, saliency, fps):
     agent = load_agent(checkpoint)
-    env = make_env(level, history=agent.history)
+    env = make_env(level, history=agent.history, obs=agent.obs)
     renderer = VisionRenderer(scale=2)
     obs, info = env.reset()
     hud = {"agent": agent.name, "level": level, "episode": 1, "step": 0, "return": 0.0, "max_x": 0}

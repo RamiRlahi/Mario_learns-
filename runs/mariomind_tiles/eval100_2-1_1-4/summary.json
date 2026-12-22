@@ -1,0 +1,36 @@
+{
+  "agent": "ppo-transformer",
+  "checkpoint": "runs/mariomind_tiles/checkpoints/last.pt",
+  "greedy": false,
+  "val": {
+    "episodes": 100,
+    "completion_rate": 0.0,
+    "mean_max_x": 551.83,
+    "std_max_x": 1.5036954478883018,
+    "mean_return": 485.84
+  },
+  "test": {
+    "episodes": 100,
+    "completion_rate": 0.0,
+    "mean_max_x": 784.94,
+    "std_max_x": 412.93362226876127,
+    "mean_return": 707.1
+  },
+  "all": {
+    "episodes": 200,
+    "completion_rate": 0.0,
+    "mean_max_x": 668.385,
+    "std_max_x": 314.39352215813864,
+    "mean_return": 596.47
+  },
+  "per_level": {
+    "2-1": {
+      "completion_rate": 0.0,
+      "mean_max_x": 784.94
+    },
+    "1-4": {
+      "completion_rate": 0.0,
+      "mean_max_x": 551.83
+    }
+  }
+}

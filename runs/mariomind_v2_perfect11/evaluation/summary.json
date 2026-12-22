@@ -1,0 +1,25 @@
+{
+  "agent": "ppo-transformer+icm",
+  "checkpoint": "runs/mariomind_v2_perfect11/checkpoints/last.pt",
+  "greedy": false,
+  "train": {
+    "episodes": 6,
+    "completion_rate": 1.0,
+    "mean_max_x": 3161.0,
+    "std_max_x": 0.0,
+    "mean_return": 3064.5
+  },
+  "all": {
+    "episodes": 6,
+    "completion_rate": 1.0,
+    "mean_max_x": 3161.0,
+    "std_max_x": 0.0,
+    "mean_return": 3064.5
+  },
+  "per_level": {
+    "1-1": {
+      "completion_rate": 1.0,
+      "mean_max_x": 3161.0
+    }
+  }
+}

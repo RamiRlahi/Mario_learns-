@@ -37,7 +37,7 @@ def main():
     args = p.parse_args()
 
     agent = load_agent(args.checkpoint, args.device)
-    env = make_env(args.level, history=agent.history, max_steps=args.max_steps)
+    env = make_env(args.level, history=agent.history, max_steps=args.max_steps, obs=agent.obs)
     renderer = VisionRenderer(scale=args.scale)
     writer = None
     window = "MarioMind - how the model sees the game"

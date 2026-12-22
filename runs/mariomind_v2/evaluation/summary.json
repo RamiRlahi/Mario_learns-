@@ -1,0 +1,63 @@
+{
+  "agent": "ppo-transformer+icm",
+  "checkpoint": "runs/mariomind_v2/checkpoints/last.pt",
+  "greedy": false,
+  "train": {
+    "episodes": 15,
+    "completion_rate": 0.3333333333333333,
+    "mean_max_x": 1966.4666666666667,
+    "std_max_x": 873.8806834396152,
+    "mean_return": 1879.4
+  },
+  "val": {
+    "episodes": 5,
+    "completion_rate": 0.0,
+    "mean_max_x": 336.2,
+    "std_max_x": 133.61047863098165,
+    "mean_return": 261.0
+  },
+  "test": {
+    "episodes": 15,
+    "completion_rate": 0.0,
+    "mean_max_x": 632.0,
+    "std_max_x": 490.3344436878432,
+    "mean_return": 559.8666666666667
+  },
+  "all": {
+    "episodes": 35,
+    "completion_rate": 0.14285714285714285,
+    "mean_max_x": 1161.6571428571428,
+    "std_max_x": 963.3485037056095,
+    "mean_return": 1082.6857142857143
+  },
+  "per_level": {
+    "1-1": {
+      "completion_rate": 1.0,
+      "mean_max_x": 3161.0
+    },
+    "1-2": {
+      "completion_rate": 0.0,
+      "mean_max_x": 1475.0
+    },
+    "1-3": {
+      "completion_rate": 0.0,
+      "mean_max_x": 1263.4
+    },
+    "1-4": {
+      "completion_rate": 0.0,
+      "mean_max_x": 336.2
+    },
+    "2-1": {
+      "completion_rate": 0.0,
+      "mean_max_x": 696.6
+    },
+    "3-1": {
+      "completion_rate": 0.0,
+      "mean_max_x": 452.6
+    },
+    "4-1": {
+      "completion_rate": 0.0,
+      "mean_max_x": 746.8
+    }
+  }
+}

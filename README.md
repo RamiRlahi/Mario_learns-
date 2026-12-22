@@ -87,6 +87,31 @@ python plot_results.py runs/mariomind runs/ppo_cnn
 
 The test levels are never used for training or checkpoint selection, so the `test` row measures generalization.
 
+## Generalisation (against overfitting)
+
+A general model should be judged on the unseen test levels (2-1, 3-1, 4-1). These options make memorising one
+button sequence harder; all are off by default:
+
+| Option | What it does |
+|---|---|
+| `--levels train_wide` | trains on 9 levels (every non-castle level of worlds 1-4 except val/test) instead of 3 |
+| `--levels train_all --mix-levels` | one model, 25 levels (all except val/test and the maze castles 4-4, 7-4, 8-4); every env can play every level |
+| `--prioritize` | levels the model is worst at are sampled more often (needs `--mix-levels`) |
+| `--savestate-prob 0.5` | half the episodes resume from a remembered mid-level state, so late, hard sections get practice |
+| `--sticky 0.25` | each emulator frame repeats the previous action with 25% chance (as in the Arcade Learning Environment) |
+| `--noop-max 30` | every episode starts after 0-30 random no-op steps |
+| `--aug-coef 0.1` | DrAC regulariser: policy and value must stay the same on shifted (±4 px), re-lit frames |
+| `--weight-decay 1e-4` | AdamW weight decay |
+
+```powershell
+python train_ppo.py --arch transformer --icm --levels train_all --mix-levels --prioritize --savestate-prob 0.5 --sticky 0.25 --noop-max 30 --aug-coef 0.1 --weight-decay 1e-4 --steps 20000000 --run-name mariomind_general
+python evaluate.py --checkpoint runs/mariomind_general/checkpoints/best.pt --levels all --episodes 10
+```
+
+A large gap between the `train` and `test` rows of `evaluate.py` means the model is overfitting. For a single-level
+"perfect run" demo, the opposite is fine: fine-tune on one level with `--finetune <checkpoint> --levels 1-1
+--flag-bonus 150 --step-penalty 1 --patience 60` (finish bonus and time penalty, as in MarI/O's fitness).
+
 ## See how the model sees the game
 
 ```powershell

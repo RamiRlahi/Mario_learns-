@@ -12,11 +12,13 @@ import csv
 import json
 import os
 import time
+from collections import deque
 from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from agents import Agent, save_checkpoint
 from envs import ACTIONS, final_observations, finished_episodes, levels_for, make_vec_env
@@ -58,6 +60,24 @@ def parse_args():
     p.add_argument("--sync", action="store_true", help="run envs in-process (debugging)")
     p.add_argument("--run-name", default=None)
     p.add_argument("--resume", type=Path, default=None, help="checkpoint to continue from")
+    p.add_argument("--finetune", type=Path, default=None,
+                   help="start from these weights with a fresh schedule (e.g. specialise on one level)")
+    p.add_argument("--flag-bonus", type=float, default=0.0, help="extra game-reward units for the flag")
+    p.add_argument("--step-penalty", type=float, default=0.0, help="game-reward units lost per agent step")
+    p.add_argument("--mix-levels", action="store_true",
+                   help="every env can play every training level (needed for --prioritize)")
+    p.add_argument("--prioritize", action="store_true",
+                   help="sample levels the model is worst at more often (needs --mix-levels)")
+    p.add_argument("--obs", choices=["pixels", "tiles"], default="pixels",
+                   help="pixels = grayscale frames; tiles = MarI/O-style tile view read from game RAM")
+    p.add_argument("--savestate-prob", type=float, default=0.0,
+                   help="chance an episode starts from a remembered mid-level state (0 = off, try 0.5)")
+    p.add_argument("--sticky", type=float, default=0.0, help="chance an emulator frame repeats the last action")
+    p.add_argument("--noop-max", type=int, default=0, help="random 0..N no-op steps at the start of each episode")
+    p.add_argument("--aug-coef", type=float, default=0.0,
+                   help="DrAC regulariser: keep policy/value the same on shifted, re-lit frames (0 = off, try 0.1)")
+    p.add_argument("--weight-decay", type=float, default=0.0, help="AdamW weight decay (0 = plain Adam)")
+    p.add_argument("--patience", type=int, default=150, help="end the episode after this many steps without progress")
     return p.parse_args()
 
 
@@ -76,6 +96,37 @@ def compute_gae(rewards, values, next_values, terminated, episode_end, gamma, la
         gae = delta + gamma * lam * gae * (1.0 - episode_end[t])
         adv[t] = gae
     return adv, adv + values
+
+
+def augment(frames: torch.Tensor, max_shift: int = 4) -> torch.Tensor:
+    """Random translation (up to max_shift px) and brightness/contrast jitter, one draw per leading item;
+    all frames of an item get the same change so motion stays consistent. uint8 in, float 0..255 out."""
+    lead, (h, w) = frames.shape[:-2], frames.shape[-2:]
+    x = frames.reshape(lead[0], -1, h, w).float()
+    b = x.shape[0]
+    theta = torch.zeros(b, 2, 3, device=x.device)
+    theta[:, 0, 0] = theta[:, 1, 1] = 1
+    theta[:, :, 2] = (torch.randint(-max_shift, max_shift + 1, (b, 2), device=x.device) * 2 / h).float()
+    grid = F.affine_grid(theta, x.shape, align_corners=False)
+    x = F.grid_sample(x, grid, mode="nearest", padding_mode="border", align_corners=False)
+    contrast = torch.empty(b, 1, 1, 1, device=x.device).uniform_(0.8, 1.2)
+    bright = torch.empty(b, 1, 1, 1, device=x.device).uniform_(-20, 20)
+    x = ((x - 128) * contrast + 128 + bright).clamp(0, 255)
+    return x.reshape(*lead, h, w)
+
+
+def level_weights(levels, hist, best):
+    """More weight to levels with a low success score (flag rate and relative distance); unplayed levels
+    count as hard. A floor keeps every level in the mix so nothing already learned is forgotten."""
+    w = []
+    for lv in levels:
+        if not hist[lv]:
+            w.append(1.0)
+            continue
+        flags = np.mean([f for f, _ in hist[lv]])
+        dist = np.mean([x for _, x in hist[lv]]) / best[lv]
+        w.append(1.0 - (0.7 * flags + 0.3 * dist) + 0.15)
+    return np.asarray(w)
 
 
 def minibatches(T, N, size, by_env, device):
@@ -104,24 +155,28 @@ def main():
     torch.backends.cudnn.allow_tf32 = torch.backends.cuda.matmul.allow_tf32 = True  # faster on RTX GPUs
 
     levels = levels_for(args.levels)
-    envs = make_vec_env(levels, args.num_envs, asynchronous=not args.sync, history=history)
+    envs = make_vec_env(levels, args.num_envs, asynchronous=not args.sync, history=history,
+                        patience=args.patience, flag_bonus=args.flag_bonus, step_penalty=args.step_penalty,
+                        sticky=args.sticky, noop_max=args.noop_max, mix_levels=args.mix_levels,
+                        savestate_prob=args.savestate_prob, obs=args.obs)
     n_actions = len(ACTIONS)
     model = build_policy(args.arch, n_actions, history).to(device)
     fused = device.type == "cuda"
-    opt = torch.optim.Adam(model.parameters(), lr=args.lr, eps=1e-5, fused=fused)
+    opt_cls = torch.optim.AdamW if args.weight_decay else torch.optim.Adam
+    opt = opt_cls(model.parameters(), lr=args.lr, eps=1e-5, fused=fused, weight_decay=args.weight_decay)
     icm = icm_opt = None
     if args.icm:
         icm = ICM(n_actions, beta=args.icm_beta).to(device)
         icm_opt = torch.optim.Adam(icm.parameters(), lr=args.icm_lr, fused=fused)
     start_update = 0
-    if args.resume:
-        ckpt = torch.load(args.resume, map_location=device, weights_only=False)
+    if args.resume or args.finetune:
+        ckpt = torch.load(args.resume or args.finetune, map_location=device, weights_only=False)
         model.load_state_dict(ckpt["state_dict"])
         if icm is not None and ckpt.get("icm_state_dict"):
             icm.load_state_dict(ckpt["icm_state_dict"])
-        start_update = ckpt.get("update", 0)
+        start_update = ckpt.get("update", 0) if args.resume else 0
 
-    config = {**vars(args), "history": history, "levels": levels, "resume": str(args.resume or ""),
+    config = {**vars(args), "history": history, "levels": levels, "resume": str(args.resume or ""), "finetune": str(args.finetune or ""),
               "parameters": count_parameters(model), "device": str(device)}
     (run_dir / "config.json").write_text(json.dumps(config, indent=2))
     print(f"{run_name}: {args.arch} history={history} icm={args.icm} params={config['parameters']:,} "
@@ -150,7 +205,7 @@ def main():
     obs, _ = envs.reset(seed=args.seed)
     obs_t = torch.as_tensor(obs, device=device)
     log_file = open(run_dir / "episodes.csv", "a", newline="")
-    log = csv.DictWriter(log_file, ["step", "level", "return", "max_x", "flag", "length"])
+    log = csv.DictWriter(log_file, ["step", "level", "return", "max_x", "flag", "length", "start_x"])
     if log_file.tell() == 0:
         log.writeheader()
     upd_file = open(run_dir / "updates.csv", "a", newline="")
@@ -161,6 +216,9 @@ def main():
     if upd_file.tell() == 0:
         upd_log.writeheader()
     best_val, recent = -1.0, []
+    # per-level record of episodes that started at the level start (not from a savestate)
+    level_hist = {lv: deque(maxlen=40) for lv in levels}
+    level_best = {lv: 1.0 for lv in levels}
     t0, step = time.time(), start_update * N * T
 
     for update in range(start_update, n_updates):
@@ -205,7 +263,10 @@ def main():
                 buf_nextv[t - 1] = torch.where(prev_end, buf_nextv[t - 1], value)
             for i, stats in finished_episodes(infos, done):
                 recent.append(stats)
-                log.writerow({"step": step + t * N + i, "level": levels[i % len(levels)], **stats})
+                log.writerow({"step": step + t * N + i, **stats})
+                if stats["level"] in level_hist and stats["start_x"] < 100:
+                    level_hist[stats["level"]].append((stats["flag"], stats["max_x"]))
+                    level_best[stats["level"]] = max(level_best[stats["level"]], stats["max_x"])
             obs_t = torch.as_tensor(next_obs, device=device)
             if seq:
                 ptr = H + t
@@ -223,6 +284,8 @@ def main():
             last_v = (model.forward_tokens(tokens) if seq else model(obs_t))[1]
             buf_nextv[T - 1] = torch.where(buf_end[T - 1].bool(), buf_nextv[T - 1], last_v)
 
+        if args.prioritize and args.mix_levels:
+            envs.call("set_level_weights", level_weights(levels, level_hist, level_best))
         rewards = buf_rew
         intrinsic_mean = intrinsic_std = intrinsic_capped = icm_inv = icm_fwd = 0.0
         if icm is not None:
@@ -247,13 +310,16 @@ def main():
         for _ in range(args.epochs):
             kl_epoch = []
             for mb, env_ids in minibatches(T, N, args.minibatch, seq, device):
-                if seq:  # encode each env's frames once, then gather the 16-frame windows
-                    tok = model.encode_frames(bank[env_ids])                       # (e, T+H, d)
-                    win = bank_idx[:, env_ids]                                     # (T, e, H)
-                    tok = tok[torch.arange(len(env_ids), device=device)[None, :, None], win]
-                    logits, value = model.forward_tokens(tok.reshape(-1, H, tok.shape[-1]))
-                else:
-                    logits, value = model(b_obs[mb])
+                def policy(aug):
+                    if seq:  # encode each env's frames once, then gather the 16-frame windows
+                        frames = bank[env_ids]                                         # (e, T+H, h, w)
+                        tok = model.encode_frames(augment(frames) if aug else frames)  # (e, T+H, d)
+                        win = bank_idx[:, env_ids]                                     # (T, e, H)
+                        tok = tok[torch.arange(len(env_ids), device=device)[None, :, None], win]
+                        return model.forward_tokens(tok.reshape(-1, H, tok.shape[-1]))
+                    return model(augment(b_obs[mb]) if aug else b_obs[mb])
+
+                logits, value = policy(False)
                 dist = torch.distributions.Categorical(logits=logits)
                 logp = dist.log_prob(b_act[mb])
                 ratio = (logp - b_logp[mb]).exp()
@@ -264,6 +330,11 @@ def main():
                 vf = 0.5 * torch.max((value - b_ret[mb]) ** 2, (v_clipped - b_ret[mb]) ** 2).mean()
                 ent = dist.entropy().mean()
                 loss = pg + args.vf_coef * vf - args.ent_coef * ent
+                if args.aug_coef:  # DrAC (Raileanu et al. 2021): same decision on an augmented view
+                    aug_logits, aug_value = policy(True)
+                    target = F.log_softmax(logits.detach(), -1)
+                    aug_kl = F.kl_div(F.log_softmax(aug_logits, -1), target, log_target=True, reduction="batchmean")
+                    loss = loss + args.aug_coef * (aug_kl + (aug_value - value.detach()).pow(2).mean())
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
                 nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
@@ -294,7 +365,7 @@ def main():
                    icm_inverse=round(icm_inv, 4), icm_forward=round(icm_fwd, 4))
         ckpt_extra = {"update": update + 1}
         if args.val_every and (update + 1) % args.val_every == 0:
-            agent = Agent(run_name, "ppo", model.eval(), icm, history, device)
+            agent = Agent(run_name, "ppo", model.eval(), icm, history, device, {"obs": args.obs})
             val = run_episodes(agent, levels_for(args.val_levels), args.val_episodes, greedy=False,
                                seed=10_000, history=history)
             row["val_max_x"] = float(np.mean([r["max_x"] for r in val]))
@@ -316,6 +387,10 @@ def main():
                   f"kl {row['approx_kl']:.3f}" + (f" r_int {intrinsic_mean:.3f}" if icm else "")
                   + (f" val_x {row['val_max_x']:.0f}" if "val_max_x" in row else ""), flush=True)
             recent = recent[-200:]
+            if len(levels) > 1 and (update + 1) % 10 == 0:
+                print("  levels (flag rate / mean max x from the start):", "  ".join(
+                    f"{lv}:{np.mean([f for f, _ in h]):.0%}/{np.mean([x for _, x in h]):.0f}"
+                    for lv, h in level_hist.items() if h), flush=True)
 
     envs.close()
     log_file.close()

@@ -22,7 +22,7 @@ def run_episodes(agent, levels, episodes, greedy=False, seed=1000, history=None,
     """Play `episodes` episodes per level. Returns one dict per episode."""
     rows = []
     for level in levels:
-        env = make_env(level, history=history or agent.history, max_steps=max_steps)
+        env = make_env(level, history=history or agent.history, max_steps=max_steps, obs=agent.obs)
         for ep in range(episodes):
             obs, info = env.reset(seed=seed + ep)
             done, t0 = False, time.time()
